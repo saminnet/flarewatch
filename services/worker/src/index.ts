@@ -35,7 +35,7 @@ import {
   routes,
   DEFAULT_WEBHOOK_TIMEOUT_MS,
 } from './notifications/webhook';
-import type { Alert, AlertOutcome, AlertPolicy } from './hub/alerts';
+import { operatorReason, type Alert, type AlertOutcome, type AlertPolicy } from './hub/alerts';
 import type { CheckRecord } from './hub/monitor-hub';
 
 function checkDue(monitor: MonitorTarget, minute: number): boolean {
@@ -227,7 +227,7 @@ export async function runChecks(
       incidentStartTime: alert.incidentStartTime,
       currentTime: at,
       downtimeSeconds: at - alert.incidentStartTime,
-      reason: alert.error,
+      reason: operatorReason(alert),
       timeZone: config.notification?.timeZone ?? 'UTC',
       alsoDown: alert.alsoDown,
       ...(alert.ackedBy !== undefined && { ackedBy: alert.ackedBy }),

@@ -2,6 +2,12 @@
 
 All notable changes to FlareWatch will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- Operator alerts for a heartbeat job that sent `/fail` carry its message after the reason (`Job reported failure: <message>`), collapsed to one line. They go to the webhook and email channels whose routing matches the monitor, which may be shared chats or inboxes. Reminders carry the latest message. The status page keeps the generic `Job reported failure`, and subscriber emails never include the message.
+
 ## 3.7.0 - 2026-11-28
 
 ### Added

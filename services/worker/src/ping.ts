@@ -110,7 +110,7 @@ export async function handlePing(
       return new Response('Payload Too Large', { status: 413, headers: RESPONSE_HEADERS });
     }
     kind = 'fail';
-    message = stripControlChars(body).slice(0, MAX_MESSAGE_CHARS);
+    message = stripControlChars(body).trim().slice(0, MAX_MESSAGE_CHARS);
   } else if (EXIT_STATUS.test(action) && Number(action) <= 255) {
     if (method !== 'GET' && method !== 'POST') return notFound();
     const code = Number(action);

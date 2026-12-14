@@ -259,6 +259,12 @@ describe('ping routes', () => {
     expect(stored.lastFail).toBe(NOW);
   });
 
+  it('records a whitespace-only fail body as no message', async () => {
+    await ping(`/ping/${heartbeat.id}/${await token()}/fail`, { method: 'POST', body: ' \n\t ' });
+
+    expect(signal().message).toBe('');
+  });
+
   it('rejects oversized fail bodies with 413 and accepts exactly 1024 bytes', async () => {
     const tok = await token();
     const oversized = await ping(`/ping/${heartbeat.id}/${tok}/fail`, {
