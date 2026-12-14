@@ -667,6 +667,7 @@ const heartbeatRunSchema = z.object({
   at: z.number(),
   outcome: z.enum(['ok', 'late', 'fail', 'miss']),
   startedAt: z.exactOptional(z.number()),
+  lateSec: z.exactOptional(z.number()),
 });
 
 const heartbeatSignalShape = {

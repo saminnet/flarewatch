@@ -320,6 +320,8 @@ export type HeartbeatRun = {
   at: number;
   outcome: 'ok' | 'late' | 'fail' | 'miss';
   startedAt?: number;
+  /** Seconds the run arrived past its deadline (due time plus grace). Only on `'late'` runs. */
+  lateSec?: number;
 };
 
 /** Cap on the per-monitor run history kept in the heartbeat signal. */

@@ -31,29 +31,6 @@ export function mergeHeartbeatRuns(
     .slice(-HEARTBEAT_RUN_HISTORY);
 }
 
-/**
- * Seconds the run at index arrived past its previous success's due time
- * (period plus grace, the checker's definition of late). The previous ok or
- * late run is the reference; miss and fail entries are skipped, so
- * [ok, miss, late] measures the recovery. 0 when on time or unknown.
- */
-export function runLatenessSec(
-  runs: HeartbeatRun[],
-  index: number,
-  periodSeconds?: number,
-  graceSeconds?: number,
-): number {
-  const run = runs[index];
-  if (!run || !periodSeconds) return 0;
-  for (let i = index - 1; i >= 0; i--) {
-    const prev = runs[i];
-    if (prev?.outcome === 'ok' || prev?.outcome === 'late') {
-      return Math.max(0, run.at - (prev.at + periodSeconds + (graceSeconds ?? 0)));
-    }
-  }
-  return 0;
-}
-
 // Worker-authored phase and deadline keep server and browser rendering identical.
 export function deriveHeartbeat(
   monitor: Pick<PublicMonitor, 'id' | 'method' | 'periodSeconds'>,

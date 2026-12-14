@@ -123,20 +123,21 @@ export function applyPing(
   message?: string,
 ): HeartbeatSignal {
   const next = { ...signal };
-  const makeRun = (outcome: HeartbeatRun['outcome']): HeartbeatRun => ({
+  const makeRun = (outcome: HeartbeatRun['outcome'], lateSec?: number): HeartbeatRun => ({
     at: now,
     outcome,
     ...(signal.lastStart !== undefined && { startedAt: signal.lastStart }),
+    ...(lateSec !== undefined && { lateSec }),
   });
 
   if (kind === 'success') {
-    const previousSuccess = signal.lastSuccess;
-    const outcome =
-      previousSuccess !== undefined &&
-      now > previousSuccess + monitor.periodSeconds + monitor.graceSeconds
-        ? 'late'
-        : 'ok';
-    next.runs = appendRun(signal.runs, makeRun(outcome));
+    const deadline =
+      signal.lastSuccess === undefined
+        ? undefined
+        : signal.lastSuccess + monitor.periodSeconds + monitor.graceSeconds;
+    const run =
+      deadline !== undefined && now > deadline ? makeRun('late', now - deadline) : makeRun('ok');
+    next.runs = appendRun(signal.runs, run);
     next.lastSuccess = now;
     delete next.lastFail;
     delete next.lastStart;

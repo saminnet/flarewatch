@@ -44,7 +44,32 @@ it('replays pending, up, running, late and down across pings and clock checks', 
     runs: [
       { at: 100, outcome: 'ok' },
       { at: 192, outcome: 'fail', startedAt: 180 },
-      { at: 194, outcome: 'late', startedAt: 193 },
+      { at: 194, outcome: 'late', startedAt: 193, lateSec: 24 },
     ],
+  });
+});
+
+it('calls a success late only once it is past the deadline, and records how far', () => {
+  const monitor = createHeartbeat({ periodSeconds: 60, graceSeconds: 10 });
+  const run = (at: number) => applyPing(monitor, { lastSuccess: 100 }, 'success', at).runs?.[0];
+  expect(run(170)).toEqual({ at: 170, outcome: 'ok' });
+  expect(run(171)).toEqual({ at: 171, outcome: 'late', lateSec: 1 });
+});
+
+it('keeps a late run lateSec when the period or grace changes, and measures the next run anew', () => {
+  const before = createHeartbeat({ periodSeconds: 60, graceSeconds: 10 });
+  const after = createHeartbeat({ periodSeconds: 300, graceSeconds: 0 });
+  const late = applyPing(before, { lastSuccess: 100 }, 'success', 200);
+  expect(late.runs).toEqual([{ at: 200, outcome: 'late', lateSec: 30 }]);
+
+  const onTime = applyPing(after, late, 'success', 500);
+  expect(onTime.runs).toEqual([
+    { at: 200, outcome: 'late', lateSec: 30 },
+    { at: 500, outcome: 'ok' },
+  ]);
+  expect(applyPing(after, late, 'success', 600).runs?.[1]).toEqual({
+    at: 600,
+    outcome: 'late',
+    lateSec: 100,
   });
 });

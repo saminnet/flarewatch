@@ -2,6 +2,12 @@
 
 All notable changes to FlareWatch will be documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- A late heartbeat run's "Received X late" no longer changes when a monitor's period or grace changes. The worker now records how late a run was when it arrives; runs recorded before the upgrade show when they completed instead.
+
 ## 3.7.0 - 2026-11-28
 
 ### Added
