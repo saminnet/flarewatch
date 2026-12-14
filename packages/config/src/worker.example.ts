@@ -114,6 +114,16 @@ export const workerConfig: WorkerConfig = {
     //   graceSeconds: 3600,
     // },
 
+    // Cron-scheduled heartbeat (5-field cron expression; timezone defaults to UTC)
+    // {
+    //   id: 'weekly-report',
+    //   name: 'Weekly report',
+    //   method: 'HEARTBEAT',
+    //   cron: '0 3 * * 0',
+    //   timezone: 'America/New_York',
+    //   graceSeconds: 86400,
+    // },
+
     // Header and JSON assertions, latency degradation, custom interval, streak and reminders
     // {
     //   id: 'api-health',

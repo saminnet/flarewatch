@@ -58,6 +58,9 @@ _Avoid_: Cron monitor, push monitor, job monitor
 One request a job sends to its heartbeat monitor's ping URL (start, success or fail).
 _Avoid_: Check-in, beat
 
+**Due time**:
+When a heartbeat monitor expects its next success: its last success plus `periodSeconds`, or the next time `cron` matches after it. Silence past the due time plus grace means down.
+
 **Published monitor**:
 A monitor visitors can see. Monitors are published unless marked private.
 _Avoid_: Public monitor

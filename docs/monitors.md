@@ -165,6 +165,31 @@ ExecStopPost=/usr/bin/curl -fsS "https://status.example.com/ping/nightly-backup/
 
 Pings are limited to 30 a minute per monitor, which stops a looping script. Jobs that run every minute are fine. Cloudflare counts pings in each of its locations, and only roughly, so a burst can get a few more through.
 
+### Cron schedules
+
+Set `cron` instead of `periodSeconds` when a job runs on a calendar schedule rather than a fixed interval. A `HEARTBEAT` monitor takes exactly one of `periodSeconds` or `cron`, and `graceSeconds` works the same way.
+
+```ts
+{
+  id: 'weekly-report',
+  name: 'Weekly report',
+  method: 'HEARTBEAT',
+  cron: '0 3 * * 0', // Sundays at 03:00
+  timezone: 'America/New_York', // optional IANA time zone; defaults to UTC
+  graceSeconds: 86400, // how late it may be
+}
+```
+
+`cron` is a five-field expression (minute, hour, day of month, month, day of week), separated by single spaces with none at either end, in [croner's syntax](https://croner.56k.guru/usage/pattern/). Beyond plain cron it accepts `L` for the last day of the month (`0 9 L * *`), `5#2` for the second Friday (`0 9 * * 5#2`), `5L` for the last Friday (`0 9 * * 5L`), `?` as a wildcard (`0 9 ? * 1`), and month and day names (`0 9 * JAN MON`). `timezone` is an IANA time zone name, defaults to `UTC`, and is only allowed with `cron`.
+
+A job's next due time is the first matching time after its last success, and it goes down once that due time plus `graceSeconds` passes. A `/start` ping gives the job at least `graceSeconds` from the start to finish: the deadline is the later of the due time plus grace and the start plus grace. Missed runs are recorded one per missed due time, as for periods. The status page shows the expression, time zone and grace, for example `0 3 * * 0 (America/New_York), 24h grace`.
+
+When both day of month and day of week are restricted, either one matches (classic cron behavior), so `0 10 1 * 1` runs on the 1st of the month and on every Monday.
+
+Times follow the wall clock in `timezone`. When clocks go forward, a job set for a skipped time is due at the first time after the jump; when clocks go back, it is due once. An expression with a wildcard, step, range or list in the minute or hour is due at every matching time that exists.
+
+An invalid `cron` or `timezone` fails the config, with a message saying why.
+
 ## Other regions and private networks
 
 By default the Worker runs each check itself. `checkProxy` runs it somewhere else:

@@ -9,7 +9,7 @@ import type { Incident, Maintenance, StatusView } from '@flarewatch/shared';
 import type { AdminMonitor } from '@/lib/public-view';
 import { renderWithProviders, withProviders } from '../helpers/render';
 
-import { MonitorRow } from '@/components/monitor-card';
+import { MonitorDetail, MonitorRow } from '@/components/monitor-card';
 
 const LAST_UPDATE = Date.parse('2025-01-15T12:00:00Z') / 1000;
 const api: AdminMonitor = { id: 'api', name: 'API', method: 'GET', maxLatencyMs: 500 };
@@ -147,5 +147,52 @@ describe('MonitorRow with an open incident', () => {
     renderRow(acked, false);
     expect(page()).toContain('Acknowledged 12m ago');
     expect(page()).not.toContain('Pat');
+  });
+});
+
+describe('MonitorDetail heartbeat schedule label', () => {
+  const emptyState: StatusView = { lastUpdate: LAST_UPDATE, monitors: {} };
+
+  it('shows cron expression, timezone, and grace for a cron heartbeat', () => {
+    const cronMonitor: AdminMonitor = {
+      id: 'weekly-backup',
+      name: 'Weekly backup',
+      method: 'HEARTBEAT',
+      cron: '0 10 * * 3',
+      timezone: 'America/Los_Angeles',
+      graceSeconds: 3600,
+    };
+
+    renderWithProviders(
+      <MonitorDetail
+        monitor={cronMonitor}
+        state={emptyState}
+        maintenances={[]}
+        nowMs={LAST_UPDATE * 1000}
+      />,
+    );
+
+    expect(screen.getByText('0 10 * * 3 (America/Los_Angeles), 1h grace')).toBeTruthy();
+  });
+
+  it('keeps the existing Every label for a period heartbeat', () => {
+    const periodMonitor: AdminMonitor = {
+      id: 'daily-backup',
+      name: 'Daily backup',
+      method: 'HEARTBEAT',
+      periodSeconds: 86400,
+      graceSeconds: 3600,
+    };
+
+    renderWithProviders(
+      <MonitorDetail
+        monitor={periodMonitor}
+        state={emptyState}
+        maintenances={[]}
+        nowMs={LAST_UPDATE * 1000}
+      />,
+    );
+
+    expect(screen.getByText('Every 24h, 1h grace')).toBeTruthy();
   });
 });

@@ -1,3 +1,5 @@
+import type { HeartbeatSchedule } from './schedule';
+
 export type PageConfig = {
   subscribers?: {
     provider?: 'resend' | 'cloudflare';
@@ -184,11 +186,10 @@ export type PullMonitor = {
   reminderEveryChecks?: number;
 };
 
-export type HeartbeatMonitor = {
+type HeartbeatCommon = {
   id: string;
   name: string;
   method: 'HEARTBEAT';
-  periodSeconds: number;
   graceSeconds: number;
   private?: boolean;
   dependsOn?: string[];
@@ -197,6 +198,8 @@ export type HeartbeatMonitor = {
   link?: string | false;
   tooltip?: string;
 };
+
+export type HeartbeatMonitor = HeartbeatCommon & HeartbeatSchedule;
 
 export type Monitor = PullMonitor | HeartbeatMonitor;
 

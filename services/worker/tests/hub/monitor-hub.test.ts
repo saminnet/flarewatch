@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vite-plus/test';
 import type { CheckResult, HeartbeatMonitor, MonitorTarget } from '@flarewatch/shared';
+import { createCronHeartbeat } from '@flarewatch/shared/testing/monitors';
 import type { AlertPolicy } from '../../src/hub/alerts';
 import type { CheckRecord } from '../../src/hub/monitor-hub';
 import { check, down, up } from '../helpers/check-records';
@@ -429,6 +430,50 @@ describe('MonitorHub heartbeat state', () => {
     expect(update).toMatchObject({ changeType: 'up', incidentStartTime: T0 + 1 });
     expect(hub.view().monitors.backup?.status).toBe('up');
     expect(hub.view().monitors.backup?.heartbeat).not.toHaveProperty('message');
+  });
+
+  it('moves a period job deadline to the next one when a success arrives, before any check run', () => {
+    const { hub } = createHub();
+    hub.ping(job, 'success', T0 - 4200);
+    hub.record(T0 + 60, [{ monitor: job }]);
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({ status: 'down', deadline: T0 });
+
+    hub.ping(job, 'success', T0 + 100);
+
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({
+      status: 'down',
+      deadline: T0 + 100 + 3600 + 600,
+    });
+  });
+
+  it('moves a cron job deadline to the next due time plus grace when a success arrives', () => {
+    const { hub } = createHub();
+    const cronJob = createCronHeartbeat();
+    const at = (iso: string) => Date.parse(iso) / 1000;
+    hub.ping(cronJob, 'success', at('2026-12-02T10:05:00Z'));
+    hub.record(at('2026-12-09T11:00:01Z'), [{ monitor: cronJob }]);
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({
+      status: 'down',
+      deadline: at('2026-12-09T11:00:00Z'),
+    });
+
+    hub.ping(cronJob, 'success', at('2026-12-09T11:30:00Z'));
+
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({
+      status: 'down',
+      deadline: at('2026-12-16T11:00:00Z'),
+    });
+  });
+
+  it('keeps the stored deadline for a start or failure ping', () => {
+    const { hub } = createHub();
+    hub.ping(job, 'success', T0 - 4200);
+    hub.record(T0 + 60, [{ monitor: job }]);
+
+    hub.ping(job, 'start', T0 + 70);
+    hub.ping(job, 'fail', T0 + 80);
+
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({ deadline: T0 });
   });
 
   it('forgets the job once its id becomes a checked monitor', () => {
