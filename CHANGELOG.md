@@ -2,6 +2,12 @@
 
 All notable changes to FlareWatch will be documented in this file.
 
+## Unreleased
+
+### Changed
+
+- The status page's browser bundle no longer includes the config schemas, which saves about 24 KB (7 KB gzipped) of JavaScript.
+
 ## 3.7.0 - 2026-11-28
 
 ### Added
