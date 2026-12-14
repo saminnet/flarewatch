@@ -56,6 +56,17 @@ const log = createLogger('Worker');
 const TRIGGER_WINDOW_MS = 20_000;
 const TRIGGER_DELIVERY_MS = 27_000;
 
+// Leave headroom under https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections.
+const OPERATOR_CONCURRENCY = 4;
+
+function webhookDestination(webhook: Webhook): string {
+  const url = URL.parse(webhook.url);
+  if (!url) return webhook.url;
+  // Query parameters and Zulip credentials can change without changing the receiver.
+  const path = webhook.template === 'matrix' ? url.pathname.replace(/\/$/, '') : url.pathname;
+  return `${url.origin}${path}`;
+}
+
 async function safeCallback<T extends unknown[]>(
   callback: ((...args: T) => Promise<void>) | undefined,
   label: string,
@@ -272,14 +283,22 @@ export async function runChecks(
       },
     );
     type Entry = (typeof entries)[number];
-    const deliverChannel = async (
+    const channels: {
+      destination: string;
+      maxSingles: number;
+      send: (allow: typeof spend) => Promise<void>;
+    }[] = [];
+    const addChannel = (
+      destination: string,
       channel: { monitors?: string[] },
       marginMs: number,
       sendGroup: (group: Entry[]) => Promise<boolean>,
     ) => {
       const routed = entries.filter(({ alert, ctx }) => ctx && routes(channel, alert.monitorId));
-      if (routed.length === 0) return;
       const inTime = () => Date.now() + marginMs <= deliverBy;
+      if (routed.length === 0 || !inTime()) return;
+
+      const maxSingles = routed.length < summaryAfter ? routed.length - 1 : 0;
       const attempt = async (group: Entry[]) => {
         for (const entry of group) if (entry.status === 'waiting') entry.status = 'attempted';
         deliveryAttempts++;
@@ -295,16 +314,22 @@ export async function runChecks(
           lastDelivery = performance.now();
         }
       };
-      let next = 0;
-      if (routed.length < summaryAfter) {
-        for (; next < routed.length - 1 && inTime() && spend(false); next++)
-          await attempt([routed[next]!]);
-      }
-      if (inTime() && spend(true)) await attempt(routed.slice(next));
+      channels.push({
+        destination,
+        maxSingles,
+        async send(allow) {
+          let next = 0;
+          for (; next < maxSingles && inTime() && allow(false); next++) {
+            await attempt([routed[next]!]);
+          }
+          if (inTime() && allow(true)) await attempt(routed.slice(next));
+        },
+      });
     };
     if (notifier) {
       for (const webhook of webhooks) {
-        await deliverChannel(
+        addChannel(
+          `webhook:${webhookDestination(webhook)}`,
           webhook,
           webhook.timeout ?? DEFAULT_WEBHOOK_TIMEOUT_MS,
           async (group) => {
@@ -327,13 +352,42 @@ export async function runChecks(
       }
     }
     for (const email of emails) {
-      await deliverChannel(email, DEFAULT_EMAIL_MARGIN_MS, (group) =>
+      addChannel(`email:${email.to.toLowerCase()}`, email, DEFAULT_EMAIL_MARGIN_MS, (group) =>
         sendAlertEmail(
           env.ALERT_EMAIL,
           email,
           group.map(({ ctx }) => ctx!),
           Math.min(DEFAULT_EMAIL_MARGIN_MS, Math.max(1_000, deliverBy - Date.now())),
         ),
+      );
+    }
+    const maxSingles = channels.reduce((sum, channel) => sum + channel.maxSingles, 0);
+    if (
+      triggered &&
+      (maxSingles > budget.subrequests ||
+        maxSingles + channels.length > budget.subrequests + reserved)
+    ) {
+      // A missed deadline must leave scarce requests available to later channels.
+      for (const { send } of channels) await send(spend);
+    } else {
+      const destinations = new Map<string, (() => Promise<void>)[]>();
+      for (const { destination, maxSingles, send } of channels) {
+        // Allocate before dispatch so a faster response cannot take another channel's budget.
+        let singles = 0;
+        while (singles < maxSingles && spend(false)) singles++;
+        const tail = spend(true);
+        if (singles === 0 && !tail) continue;
+        const tasks = destinations.get(destination) ?? [];
+        tasks.push(() => send((last) => (last ? tail : singles-- > 0)));
+        destinations.set(destination, tasks);
+      }
+      const queue = destinations.values();
+      await Promise.all(
+        Array.from({ length: Math.min(destinations.size, OPERATOR_CONCURRENCY) }, async () => {
+          for (const tasks of queue) {
+            for (const task of tasks) await task();
+          }
+        }),
       );
     }
     return entries.map(({ alert, status }): AlertOutcome => ({
