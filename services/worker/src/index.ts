@@ -124,6 +124,7 @@ export async function runChecks(
   triggered = false,
 ): Promise<void> {
   const startedAt = Date.now();
+  const runStart = performance.now();
   const location = await deps.getEdgeLocation();
   log.info('Starting checks', { location });
 
@@ -158,14 +159,22 @@ export async function runChecks(
   const deliverBy = triggered ? startedAt + TRIGGER_DELIVERY_MS : Infinity;
 
   const ctx: CheckContext = { env, budget };
+  const checksStart = performance.now();
+  let firstDone = Infinity;
+  let firstFailure = Infinity;
   const records = await Promise.all(
     config.monitors.map(async (monitor): Promise<CheckRecord> => {
       if (monitor.method === 'HEARTBEAT') return { monitor };
       if (!dueIds.has(monitor.id)) return { monitor };
       log.info('Checking monitor', { name: monitor.name });
-      return { monitor, check: await deps.checkMonitor(monitor, ctx) };
+      const check = await deps.checkMonitor(monitor, ctx);
+      const finished = performance.now();
+      firstDone = Math.min(firstDone, finished);
+      if (!check.result.ok) firstFailure = Math.min(firstFailure, finished);
+      return { monitor, check };
     }),
   );
+  const checksEnd = performance.now();
 
   const subscribers = Boolean(
     deps.pageConfig?.subscribers && deps.pageConfig.visibility !== 'private',
@@ -197,6 +206,7 @@ export async function runChecks(
           skipErrorChanges: Boolean(config.notification?.skipErrorChangeNotification),
         }
       : undefined;
+  const recordStart = performance.now();
   const { updates, alerts } = await hub.record(
     currentTime,
     records,
@@ -204,6 +214,7 @@ export async function runChecks(
     subscribers,
     deps.pageConfig ?? {},
   );
+  const recordEnd = performance.now();
   const monitors = new Map(config.monitors.map((monitor) => [monitor.id, monitor]));
 
   // Each channel spends its reserve last so overflow alerts go out together as one summary.
@@ -234,6 +245,10 @@ export async function runChecks(
       ...(alert.reminder !== undefined && { reminder: alert.reminder }),
     };
   };
+  let deliveryAttempts = 0;
+  let deliverySuccesses = 0;
+  let firstDelivery: number | undefined;
+  let lastDelivery: number | undefined;
   const deliver = async (batch: Alert[]) => {
     const summaryAfter = config.notification?.summaryAfter ?? Infinity;
     type DeliveryStatus = 'waiting' | 'attempted' | 'delivered' | 'subscriber-only';
@@ -267,10 +282,17 @@ export async function runChecks(
       const inTime = () => Date.now() + marginMs <= deliverBy;
       const attempt = async (group: Entry[]) => {
         for (const entry of group) if (entry.status === 'waiting') entry.status = 'attempted';
+        deliveryAttempts++;
+        firstDelivery ??= performance.now();
         try {
-          if (await sendGroup(group)) for (const entry of group) entry.status = 'delivered';
+          if (await sendGroup(group)) {
+            deliverySuccesses++;
+            for (const entry of group) entry.status = 'delivered';
+          }
         } catch (error) {
           log.error('Alert failed', { error: String(error) });
+        } finally {
+          lastDelivery = performance.now();
         }
       };
       let next = 0;
@@ -320,7 +342,13 @@ export async function runChecks(
       ...(status === 'waiting' && { deferred: true }),
     }));
   };
-  if (alerts.length > 0) await hub.confirmAlerts(await deliver(alerts));
+  let alertConfirmationMs: number | undefined;
+  if (alerts.length > 0) {
+    const outcomes = await deliver(alerts);
+    const confirmationStart = performance.now();
+    await hub.confirmAlerts(outcomes);
+    alertConfirmationMs = performance.now() - confirmationStart;
+  }
 
   for (const update of updates) {
     const monitor = monitors.get(update.monitorId);
@@ -352,7 +380,30 @@ export async function runChecks(
     }
   }
 
-  log.info('Complete', { monitors: records.length });
+  log.info('Complete', {
+    monitors: records.length,
+    probes: checks.length,
+    notProbed: records.length - checks.length,
+    budgetSkipped: due.length - checks.length,
+    runMs: performance.now() - runStart,
+    ...(checks.length > 0 && {
+      probeBatchMs: checksEnd - checksStart,
+      firstProbeToRecordMs: recordStart - firstDone,
+    }),
+    ...(Number.isFinite(firstFailure) && {
+      firstFailedProbeToRecordMs: recordStart - firstFailure,
+    }),
+    runStartToRecordReplyMs: recordEnd - runStart,
+    hubRecordRpcMs: recordEnd - recordStart,
+    deliveryAttempts,
+    deliverySuccesses,
+    ...(firstDelivery !== undefined &&
+      lastDelivery !== undefined && {
+        recordReplyToFirstOperatorAttemptMs: firstDelivery - recordEnd,
+        deliveryWindowMs: lastDelivery - firstDelivery,
+      }),
+    ...(alertConfirmationMs !== undefined && { alertConfirmationMs }),
+  });
 }
 
 const Worker = {

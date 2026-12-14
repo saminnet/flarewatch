@@ -1,4 +1,5 @@
 import {
+  createLogger,
   isLatencySamples,
   isVisitorView,
   type HubView,
@@ -25,6 +26,8 @@ async function triggerInitialCheck(lastUpdate: number): Promise<void> {
   await initialRun?.promise;
 }
 
+const log = createLogger('StatusPage');
+const VISITOR_SAMPLE_RATE = 0.01;
 const VIEW_CACHE_MS = 20_000;
 const LATENCY_CACHE_MS = 30_000;
 const VIEW_CACHE_KEY = 'https://flarewatch-cache.invalid/visitor-view';
@@ -34,7 +37,8 @@ type Timed<T> = { atMs: number; value: T };
 const cachedLatency = new Map<string, Timed<Promise<LatencySample[]>>>();
 const viewWrites = new Set<Promise<void>>();
 let viewGeneration = 0;
-let cachedView: Timed<Promise<HubView>> | null = null;
+type VisitorRead = { view: HubView; source: 'isolate' | 'location' | 'hub' };
+let cachedView: Timed<Promise<VisitorRead>> | null = null;
 
 async function locationRead<T>(
   key: string,
@@ -80,10 +84,10 @@ function isolateEntry<T>(nowMs: number, read: Promise<Timed<T>>) {
   return entry;
 }
 
-async function fetchVisitorView(): Promise<Timed<HubView>> {
+async function fetchVisitorView(): Promise<Timed<VisitorRead>> {
   const generation = viewGeneration;
   const cached = await locationRead(VIEW_CACHE_KEY, isVisitorView);
-  if (cached) return cached;
+  if (cached) return { atMs: cached.atMs, value: { view: cached.value, source: 'location' } };
   const atMs = Date.now();
   const view = await fetchHubView();
   const snapshot = visitorSnapshot(getConfig(), view, view.maintenances, view.announcements);
@@ -101,7 +105,7 @@ async function fetchVisitorView(): Promise<Timed<HubView>> {
     viewWrites.add(write);
     await write.finally(() => viewWrites.delete(write));
   }
-  return filtered;
+  return { atMs, value: { view: filtered.value, source: 'hub' } };
 }
 
 export async function readLatency(id: string, published: boolean): Promise<LatencySample[]> {
@@ -146,23 +150,30 @@ export async function forgetCachedView(): Promise<void> {
   cachedView = null;
 }
 
-function readVisitorView(nowMs: number): Promise<HubView> {
+async function readVisitorView(nowMs: number): Promise<VisitorRead> {
   if (!cachedView || nowMs - cachedView.atMs >= VIEW_CACHE_MS) {
     const entry = isolateEntry(nowMs, fetchVisitorView());
     cachedView = entry;
     void entry.value.catch(() => {
       if (cachedView === entry) cachedView = null;
     });
+    return entry.value;
   }
-  return cachedView.value;
+  return { view: (await cachedView.value).view, source: 'isolate' };
+}
+
+async function readHubViewWithSource(fresh: boolean): Promise<VisitorRead> {
+  const read: VisitorRead = fresh
+    ? { view: await fetchHubView(), source: 'hub' }
+    : await readVisitorView(Date.now());
+  // A fresh deployment has no check run yet so start one instead of waiting for the cron.
+  await triggerInitialCheck(read.view.lastUpdate);
+  return read;
 }
 
 /** Visitors reuse the filtered view for 20s per isolate and Cloudflare location. */
 export async function readHubView(fresh: boolean): Promise<HubView> {
-  const view = fresh ? await fetchHubView() : await readVisitorView(Date.now());
-  // A fresh deployment has no check run yet so start one instead of waiting for the cron.
-  await triggerInitialCheck(view.lastUpdate);
-  return view;
+  return (await readHubViewWithSource(fresh)).view;
 }
 
 export function logAndFallback<T>(promise: Promise<T>, message: string, fallback: T): Promise<T> {
@@ -174,6 +185,19 @@ export function logAndFallback<T>(promise: Promise<T>, message: string, fallback
 
 /** A hub failure degrades to empty data instead of an error page. */
 export async function readVisitorSnapshot(): Promise<Snapshot> {
-  const view = await logAndFallback(readHubView(false), 'Error fetching monitor state:', null);
+  const read = await logAndFallback(
+    readHubViewWithSource(false),
+    'Error fetching monitor state:',
+    null,
+  );
+  const view = read?.view ?? null;
+  if (Math.random() < VISITOR_SAMPLE_RATE) {
+    // lastUpdate is the start of the recorded run, not the time it became visible.
+    const runAgeMs = view?.lastUpdate ? Date.now() - view.lastUpdate * 1000 : undefined;
+    log.info('Visitor snapshot timing', {
+      source: read?.source ?? 'fallback',
+      ...(runAgeMs !== undefined && runAgeMs >= 0 && { runAgeMs }),
+    });
+  }
   return visitorSnapshot(getConfig(), view, view?.maintenances ?? [], view?.announcements ?? []);
 }
