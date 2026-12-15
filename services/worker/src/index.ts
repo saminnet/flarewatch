@@ -25,6 +25,7 @@ import {
   checkInterval,
   checkMonitor,
   plannedAlertChannels,
+  probeHeadroom,
   runBudget,
 } from './checkers';
 import { DEFAULT_EMAIL_MARGIN_MS, sendAlertEmail } from './notifications/email';
@@ -37,6 +38,8 @@ import {
 } from './notifications/webhook';
 import type { Alert, AlertOutcome, AlertPolicy } from './hub/alerts';
 import type { CheckRecord } from './hub/monitor-hub';
+import { MAX_EARLY_RECORDS } from './hub/run-reservation';
+import { DeliveryQueue } from './notifications/delivery-queue';
 
 function checkDue(monitor: MonitorTarget, minute: number): boolean {
   let hash = 0;
@@ -150,7 +153,8 @@ export async function runChecks(
   const hasOperatorChannel = Boolean(notifier) || emails.length > 0;
   const minute = Math.floor((scheduledAt ?? startedAt) / 60000);
   const due = config.monitors.filter(
-    (monitor) => monitor.method !== 'HEARTBEAT' && checkDue(monitor, minute),
+    (monitor): monitor is MonitorTarget =>
+      monitor.method !== 'HEARTBEAT' && checkDue(monitor, minute),
   );
   const reservedChannels = plannedAlertChannels(due, channels, spentSubrequests);
   const checks = affordableChecks(due, reservedChannels, spentSubrequests, minute);
@@ -168,24 +172,6 @@ export async function runChecks(
   );
   budget.subrequests = Math.max(0, budget.subrequests - spentSubrequests);
   const deliverBy = triggered ? startedAt + TRIGGER_DELIVERY_MS : Infinity;
-
-  const ctx: CheckContext = { env, budget };
-  const checksStart = performance.now();
-  let firstDone = Infinity;
-  let firstFailure = Infinity;
-  const records = await Promise.all(
-    config.monitors.map(async (monitor): Promise<CheckRecord> => {
-      if (monitor.method === 'HEARTBEAT') return { monitor };
-      if (!dueIds.has(monitor.id)) return { monitor };
-      log.info('Checking monitor', { name: monitor.name });
-      const check = await deps.checkMonitor(monitor, ctx);
-      const finished = performance.now();
-      firstDone = Math.min(firstDone, finished);
-      if (!check.result.ok) firstFailure = Math.min(firstFailure, finished);
-      return { monitor, check };
-    }),
-  );
-  const checksEnd = performance.now();
 
   const subscribers = Boolean(
     deps.pageConfig?.subscribers && deps.pageConfig.visibility !== 'private',
@@ -217,16 +203,55 @@ export async function runChecks(
           skipErrorChanges: Boolean(config.notification?.skipErrorChangeNotification),
         }
       : undefined;
-  const recordStart = performance.now();
-  const { updates, alerts } = await hub.record(
-    currentTime,
-    records,
-    policy,
-    subscribers,
-    deps.pageConfig ?? {},
+  const earlyEnabled =
+    !triggered && policy !== undefined && config.notification?.summaryAfter === undefined;
+  const related = new Set(
+    earlyEnabled
+      ? config.monitors.flatMap(({ id, dependsOn }) =>
+          dependsOn?.length ? [id, ...dependsOn] : [],
+        )
+      : [],
   );
-  const recordEnd = performance.now();
-  const monitors = new Map(config.monitors.map((monitor) => [monitor.id, monitor]));
+  const running = new Map(
+    earlyEnabled ? checks.map((monitor) => [monitor.id, probeHeadroom(monitor)]) : [],
+  );
+  const channelSpecs = [...(notifier ? webhooks : []), ...emails];
+  const finalSlots = earlyEnabled
+    ? channelSpecs
+        .map(
+          (channel) =>
+            // The hub can pair an incident alert with a cached expiry warning, even on a skipped check.
+            2 *
+            config.monitors.filter(({ id }) => !policy.skipIds.includes(id) && routes(channel, id))
+              .length,
+        )
+        .filter((slots) => slots > 0)
+    : [];
+  const finalRoom =
+    finalSlots.reduce((sum, slots) => sum + slots - 1, 0) +
+    Math.max(0, finalSlots.length - reservedChannels);
+  const canSpendEarly = (requests: number) =>
+    Date.now() < budget.deadline &&
+    budget.subrequests >=
+      requests + finalRoom + [...running.values()].reduce((sum, probe) => sum + probe.requests, 0);
+
+  const earlyCapacity = () =>
+    Math.min(
+      OPERATOR_CONCURRENCY,
+      6 -
+        Number(running.size > 0) -
+        [...running.values()].reduce((sum, probe) => sum + probe.connections, 0),
+    );
+  const queue = new DeliveryQueue(earlyCapacity);
+  const usedEarlyChannels = new Set<number>();
+  const earlyDeliveries: Promise<AlertOutcome[]>[] = [];
+  const released: number[] = [];
+  let token: string | undefined;
+  let earlyRecords = 0;
+  let earlyRecordRpcMs = 0;
+  let firstEarlyDelivery: number | undefined;
+  let holdUntilFinal = false;
+  let monitors = new Map(config.monitors.map((monitor) => [monitor.id, monitor]));
 
   // Each channel spends its reserve last so overflow alerts go out together as one summary.
   let reserved = reservedChannels;
@@ -260,7 +285,7 @@ export async function runChecks(
   let deliverySuccesses = 0;
   let firstDelivery: number | undefined;
   let lastDelivery: number | undefined;
-  const deliver = async (batch: Alert[]) => {
+  const prepareDelivery = (batch: Alert[], early = false) => {
     const summaryAfter = config.notification?.summaryAfter ?? Infinity;
     type DeliveryStatus = 'waiting' | 'attempted' | 'delivered' | 'subscriber-only';
     const entries = batch.flatMap(
@@ -284,16 +309,21 @@ export async function runChecks(
     );
     type Entry = (typeof entries)[number];
     const channels: {
+      index: number;
       destination: string;
+      routed: Entry[];
       maxSingles: number;
-      send: (allow: typeof spend) => Promise<void>;
+      inTime: () => boolean;
+      attempt: (group: Entry[]) => Promise<void>;
     }[] = [];
+    let channelIndex = 0;
     const addChannel = (
       destination: string,
       channel: { monitors?: string[] },
       marginMs: number,
       sendGroup: (group: Entry[]) => Promise<boolean>,
     ) => {
+      const index = channelIndex++;
       const routed = entries.filter(({ alert, ctx }) => ctx && routes(channel, alert.monitorId));
       const inTime = () => Date.now() + marginMs <= deliverBy;
       if (routed.length === 0 || !inTime()) return;
@@ -302,7 +332,8 @@ export async function runChecks(
       const attempt = async (group: Entry[]) => {
         for (const entry of group) if (entry.status === 'waiting') entry.status = 'attempted';
         deliveryAttempts++;
-        firstDelivery ??= performance.now();
+        if (early) firstEarlyDelivery ??= performance.now();
+        else firstDelivery ??= performance.now();
         try {
           if (await sendGroup(group)) {
             deliverySuccesses++;
@@ -311,20 +342,10 @@ export async function runChecks(
         } catch (error) {
           log.error('Alert failed', { error: String(error) });
         } finally {
-          lastDelivery = performance.now();
+          if (!early) lastDelivery = performance.now();
         }
       };
-      channels.push({
-        destination,
-        maxSingles,
-        async send(allow) {
-          let next = 0;
-          for (; next < maxSingles && inTime() && allow(false); next++) {
-            await attempt([routed[next]!]);
-          }
-          if (inTime() && allow(true)) await attempt(routed.slice(next));
-        },
-      });
+      channels.push({ index, destination, routed, maxSingles, inTime, attempt });
     };
     if (notifier) {
       for (const webhook of webhooks) {
@@ -361,6 +382,27 @@ export async function runChecks(
         ),
       );
     }
+    return {
+      entries,
+      channels,
+      outcomes: () =>
+        entries.map(({ alert, status }): AlertOutcome => ({
+          ...alert,
+          delivered: status === 'delivered' || status === 'subscriber-only',
+          ...(status === 'waiting' && { deferred: true }),
+        })),
+    };
+  };
+
+  const deliver = async (batch: Alert[]) => {
+    const { entries, channels, outcomes } = prepareDelivery(batch);
+    if (usedEarlyChannels.size > 0) {
+      const finalChannels = new Set(channels.map(({ index }) => index));
+      const earlyOnly = [...usedEarlyChannels].filter((index) => !finalChannels.has(index)).length;
+      const refund = Math.min(earlyOnly, Math.max(0, reserved - channels.length));
+      reserved -= refund;
+      budget.subrequests += refund;
+    }
     const maxSingles = channels.reduce((sum, channel) => sum + channel.maxSingles, 0);
     if (
       triggered &&
@@ -368,40 +410,161 @@ export async function runChecks(
         maxSingles + channels.length > budget.subrequests + reserved)
     ) {
       // A missed deadline must leave scarce requests available to later channels.
-      for (const { send } of channels) await send(spend);
+      for (const { routed, inTime, attempt, maxSingles } of channels) {
+        let next = 0;
+        for (; next < maxSingles && inTime() && spend(false); next++)
+          await attempt([routed[next]!]);
+        if (inTime() && spend(true)) await attempt(routed.slice(next));
+      }
     } else {
-      const destinations = new Map<string, (() => Promise<void>)[]>();
-      for (const { destination, maxSingles, send } of channels) {
+      const tasks = channels.flatMap(({ destination, routed, maxSingles, attempt, inTime }) => {
         // Allocate before dispatch so a faster response cannot take another channel's budget.
         let singles = 0;
         while (singles < maxSingles && spend(false)) singles++;
-        const tail = spend(true);
-        if (singles === 0 && !tail) continue;
-        const tasks = destinations.get(destination) ?? [];
-        tasks.push(() => send((last) => (last ? tail : singles-- > 0)));
-        destinations.set(destination, tasks);
-      }
-      const queue = destinations.values();
-      await Promise.all(
-        Array.from({ length: Math.min(destinations.size, OPERATOR_CONCURRENCY) }, async () => {
-          for (const tasks of queue) {
-            for (const task of tasks) await task();
-          }
-        }),
-      );
+        const groups = routed.slice(0, singles).map((entry) => [entry]);
+        if (spend(true)) groups.push(routed.slice(singles));
+        return groups.map((group) => ({
+          destination,
+          rank: token ? entries.indexOf(group[0]!) : 0,
+          send: async () => {
+            if (inTime()) await attempt(group);
+          },
+        }));
+      });
+      const deliveries = tasks
+        .sort((a, b) => a.rank - b.rank)
+        .map(({ destination, send }) => queue.add(destination, send));
+      queue.pump();
+      await Promise.all(deliveries);
     }
-    return entries.map(({ alert, status }): AlertOutcome => ({
-      ...alert,
-      delivered: status === 'delivered' || status === 'subscriber-only',
-      ...(status === 'waiting' && { deferred: true }),
-    }));
+    return outcomes();
   };
+
+  const pendingEarly = new Map<string, CheckRecord>();
+  let earlyWork: Promise<void> | undefined;
+  const startEarly = () => {
+    if (
+      !policy ||
+      earlyWork ||
+      pendingEarly.size === 0 ||
+      !canSpendEarly(1) ||
+      running.size === 0 ||
+      earlyRecords >= MAX_EARLY_RECORDS
+    )
+      return;
+    earlyWork = Promise.resolve()
+      .then(async () => {
+        const batch = config.monitors.flatMap(({ id }) => {
+          const record = pendingEarly.get(id);
+          return record ? [record] : [];
+        });
+        if (!canSpendEarly(1) || running.size === 0) return;
+        pendingEarly.clear();
+        token ??= crypto.randomUUID();
+        const id = earlyRecords++;
+        budget.subrequests--;
+        const rpcStart = performance.now();
+        let reply;
+        try {
+          reply = await hub.recordEarly(
+            token,
+            id,
+            currentTime,
+            batch,
+            policy,
+            subscribers,
+            deps.pageConfig ?? {},
+            config.monitors,
+          );
+        } catch (error) {
+          holdUntilFinal = true;
+          log.warn('Early record failed', { error: String(error) });
+          return;
+        } finally {
+          earlyRecordRpcMs += performance.now() - rpcStart;
+        }
+        if (!reply || holdUntilFinal) return;
+        const { entries, channels, outcomes } = prepareDelivery(reply.alerts, true);
+        const requests = channels.reduce((sum, channel) => sum + channel.routed.length, 0);
+        if (requests > 0 && (!canSpendEarly(requests) || earlyCapacity() < 1)) {
+          holdUntilFinal = true;
+          return;
+        }
+        budget.subrequests -= requests;
+        released.push(id);
+        for (const { index } of channels) usedEarlyChannels.add(index);
+        const deliveries = entries.flatMap((entry) =>
+          channels.flatMap(({ destination, routed, attempt }) =>
+            routed.includes(entry) ? [queue.add(destination, () => attempt([entry]))] : [],
+          ),
+        );
+        queue.pump();
+        earlyDeliveries.push(Promise.all(deliveries).then(outcomes));
+      })
+      .finally(() => {
+        earlyWork = undefined;
+        startEarly();
+      });
+  };
+
+  const ctx: CheckContext = { env, budget };
+  const checksStart = performance.now();
+  let firstDone = Infinity;
+  let firstFailure = Infinity;
+  let records: CheckRecord[];
+  let checksEnd: number;
+  let recordStart: number;
+  let recordEnd: number;
+  let updates: Awaited<ReturnType<typeof hub.record>>['updates'];
+  let finalOutcomes: AlertOutcome[] = [];
   let alertConfirmationMs: number | undefined;
-  if (alerts.length > 0) {
-    const outcomes = await deliver(alerts);
-    const confirmationStart = performance.now();
-    await hub.confirmAlerts(outcomes);
-    alertConfirmationMs = performance.now() - confirmationStart;
+  try {
+    records = await Promise.all(
+      config.monitors.map(async (monitor): Promise<CheckRecord> => {
+        if (monitor.method === 'HEARTBEAT') return { monitor };
+        if (!dueIds.has(monitor.id)) return { monitor };
+        log.info('Checking monitor', { name: monitor.name });
+        const check = await deps.checkMonitor(monitor, ctx);
+        const finished = performance.now();
+        firstDone = Math.min(firstDone, finished);
+        const record = { monitor, check };
+        running.delete(monitor.id);
+        queue.pump();
+        if (!check.result.ok) {
+          firstFailure = Math.min(firstFailure, finished);
+          if (earlyEnabled && !related.has(monitor.id) && !policy.skipIds.includes(monitor.id))
+            pendingEarly.set(monitor.id, record);
+        }
+        startEarly();
+        return record;
+      }),
+    );
+    checksEnd = performance.now();
+    monitors = new Map(config.monitors.map((monitor) => [monitor.id, monitor]));
+    await earlyWork;
+    recordStart = performance.now();
+    const reply = await hub.record(
+      currentTime,
+      records,
+      policy,
+      subscribers,
+      deps.pageConfig ?? {},
+      ...(token ? [{ token, released }] : []),
+    );
+    recordEnd = performance.now();
+    updates = reply.updates;
+    if (reply.alerts.length > 0) finalOutcomes = await deliver(reply.alerts);
+  } finally {
+    pendingEarly.clear();
+    await earlyWork;
+    running.clear();
+    queue.pump();
+    const outcomes = [...(await Promise.all(earlyDeliveries)).flat(), ...finalOutcomes];
+    if (outcomes.length > 0) {
+      const confirmationStart = performance.now();
+      await hub.confirmAlerts(outcomes);
+      alertConfirmationMs = performance.now() - confirmationStart;
+    }
   }
 
   for (const update of updates) {
@@ -449,6 +612,11 @@ export async function runChecks(
     }),
     runStartToRecordReplyMs: recordEnd - runStart,
     hubRecordRpcMs: recordEnd - recordStart,
+    earlyRecords,
+    earlyRecordRpcMs,
+    ...(firstEarlyDelivery !== undefined && {
+      firstFailedProbeToEarlyAttemptMs: firstEarlyDelivery - firstFailure,
+    }),
     deliveryAttempts,
     deliverySuccesses,
     ...(firstDelivery !== undefined &&

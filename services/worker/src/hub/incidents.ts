@@ -78,12 +78,13 @@ const listSchema = z.array(
 export class Incidents {
   constructor(private readonly sql: Sql) {}
 
-  open(): Map<string, OpenIncident> {
+  open(ids?: string[]): Map<string, OpenIncident> {
     return new Map(
       this.sql
         .exec<IncidentRow & AlertRow>(
           `SELECT id, monitor_id, starts, errors, end_at, reopened_at, relapsed_at, up_since, acked_at, acked_by, ${ALERT_COLUMNS}
-           FROM incidents WHERE end_at IS NULL`,
+           FROM incidents WHERE end_at IS NULL${ids ? ' AND monitor_id IN (SELECT value FROM json_each(?))' : ''}`,
+          ...(ids ? [JSON.stringify(ids)] : []),
         )
         .map((row) => [
           row.monitor_id,

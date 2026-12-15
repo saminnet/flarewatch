@@ -48,6 +48,10 @@ it('separates probe wait, hub replies and failed operator delivery without loggi
   const timing = captureTiming('Complete');
   const { hub } = createHub();
   const rpc = Object.assign(Object.create(hub) as typeof hub, {
+    async recordEarly(...args: Parameters<typeof hub.recordEarly>) {
+      await delay(10);
+      return hub.recordEarly(...args);
+    },
     async record(...args: Parameters<typeof hub.record>) {
       await delay(25);
       return hub.record(...args);
@@ -87,7 +91,7 @@ it('separates probe wait, hub replies and failed operator delivery without loggi
     probes: 2,
     notProbed: 1,
     budgetSkipped: 0,
-    runMs: 1100,
+    runMs: 1030,
     probeBatchMs: 1000,
     firstProbeToRecordMs: 950,
     firstFailedProbeToRecordMs: 950,
@@ -95,8 +99,9 @@ it('separates probe wait, hub replies and failed operator delivery without loggi
     hubRecordRpcMs: 25,
     deliveryAttempts: 1,
     deliverySuccesses: 0,
-    recordReplyToFirstOperatorAttemptMs: 0,
-    deliveryWindowMs: 70,
+    earlyRecords: 1,
+    earlyRecordRpcMs: 10,
+    firstFailedProbeToEarlyAttemptMs: 10,
     alertConfirmationMs: 5,
   });
 });
@@ -119,6 +124,8 @@ it('omits probe and delivery durations when no check ran', async () => {
     runMs: 0,
     runStartToRecordReplyMs: 0,
     hubRecordRpcMs: 0,
+    earlyRecords: 0,
+    earlyRecordRpcMs: 0,
     deliveryAttempts: 0,
     deliverySuccesses: 0,
   });
