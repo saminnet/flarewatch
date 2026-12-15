@@ -7,6 +7,7 @@ import {
 } from '@flarewatch/shared';
 import { initialRunStatus } from '@flarewatch/shared/initial-run';
 import { getConfig } from '@/lib/config';
+import { REFRESH_THRESHOLD_SECONDS } from '@/lib/constants';
 import { fetchHubView, fetchLatency, triggerCheckRun } from '@/lib/monitor-worker';
 import { visitorSnapshot, type Snapshot } from '@/lib/public-view';
 
@@ -34,11 +35,19 @@ const VIEW_CACHE_KEY = 'https://flarewatch-cache.invalid/visitor-view';
 const AT_HEADER = 'X-FlareWatch-At';
 /** A value and when the hub served it, so a copy from another cache keeps the first deadline. */
 type Timed<T> = { atMs: number; value: T };
-const cachedLatency = new Map<string, Timed<Promise<LatencySample[]>>>();
+type IsolateEntry<T> = { expiresAtMs: number; value: Promise<T> };
+const cachedLatency = new Map<string, IsolateEntry<LatencySample[]>>();
 const viewWrites = new Set<Promise<void>>();
 let viewGeneration = 0;
 type VisitorRead = { view: HubView; source: 'isolate' | 'location' | 'hub' };
-let cachedView: Timed<Promise<VisitorRead>> | null = null;
+let cachedView: IsolateEntry<VisitorRead> | null = null;
+
+function visitorExpiresAt(atMs: number, lastUpdate: number): number {
+  const refreshAtMs = (lastUpdate + REFRESH_THRESHOLD_SECONDS) * 1000;
+  const expiresAtMs = atMs + VIEW_CACHE_MS;
+  // Refreshes can start after this boundary. A view fetched after it still gets a TTL.
+  return lastUpdate > 0 && atMs < refreshAtMs ? Math.min(refreshAtMs, expiresAtMs) : expiresAtMs;
+}
 
 async function locationRead<T>(
   key: string,
@@ -72,22 +81,27 @@ async function locationWrite(key: string, { atMs, value }: Timed<unknown>, ttlMs
   }
 }
 
-/** Starts the isolate copy now, then moves its deadline to when the hub served the value. */
-function isolateEntry<T>(nowMs: number, read: Promise<Timed<T>>) {
-  const entry = { atMs: nowMs, value: read.then(({ value }) => value) };
-  void read.then(
-    ({ atMs }) => {
-      entry.atMs = atMs;
-    },
-    () => {},
-  );
+function isolateEntry<T>(
+  expiresAtMs: number,
+  read: Promise<Timed<T>>,
+  expiresAt: (read: Timed<T>) => number,
+): IsolateEntry<T> {
+  const entry = {
+    expiresAtMs,
+    value: read.then((result) => {
+      entry.expiresAtMs = expiresAt(result);
+      return result.value;
+    }),
+  };
   return entry;
 }
 
 async function fetchVisitorView(): Promise<Timed<VisitorRead>> {
   const generation = viewGeneration;
   const cached = await locationRead(VIEW_CACHE_KEY, isVisitorView);
-  if (cached) return { atMs: cached.atMs, value: { view: cached.value, source: 'location' } };
+  if (cached && Date.now() < visitorExpiresAt(cached.atMs, cached.value.lastUpdate)) {
+    return { atMs: cached.atMs, value: { view: cached.value, source: 'location' } };
+  }
   const atMs = Date.now();
   const view = await fetchHubView();
   const snapshot = visitorSnapshot(getConfig(), view, view.maintenances, view.announcements);
@@ -111,12 +125,12 @@ async function fetchVisitorView(): Promise<Timed<VisitorRead>> {
 export async function readLatency(id: string, published: boolean): Promise<LatencySample[]> {
   const now = Date.now();
   for (const [key, entry] of cachedLatency) {
-    if (now - entry.atMs >= LATENCY_CACHE_MS) cachedLatency.delete(key);
+    if (now >= entry.expiresAtMs) cachedLatency.delete(key);
   }
   const existing = cachedLatency.get(id);
   if (existing) return existing.value;
   const entry = isolateEntry(
-    now,
+    now + LATENCY_CACHE_MS,
     (async () => {
       const key = `https://flarewatch-cache.invalid/latency/${encodeURIComponent(id)}`;
       if (published) {
@@ -127,6 +141,7 @@ export async function readLatency(id: string, published: boolean): Promise<Laten
       if (published) await locationWrite(key, fetched, LATENCY_CACHE_MS);
       return fetched;
     })(),
+    ({ atMs }) => atMs + LATENCY_CACHE_MS,
   );
   cachedLatency.set(id, entry);
   void entry.value.catch(() => {
@@ -151,8 +166,10 @@ export async function forgetCachedView(): Promise<void> {
 }
 
 async function readVisitorView(nowMs: number): Promise<VisitorRead> {
-  if (!cachedView || nowMs - cachedView.atMs >= VIEW_CACHE_MS) {
-    const entry = isolateEntry(nowMs, fetchVisitorView());
+  if (!cachedView || nowMs >= cachedView.expiresAtMs) {
+    const entry = isolateEntry(nowMs + VIEW_CACHE_MS, fetchVisitorView(), ({ atMs, value }) =>
+      visitorExpiresAt(atMs, value.view.lastUpdate),
+    );
     cachedView = entry;
     void entry.value.catch(() => {
       if (cachedView === entry) cachedView = null;
@@ -171,7 +188,7 @@ async function readHubViewWithSource(fresh: boolean): Promise<VisitorRead> {
   return read;
 }
 
-/** Visitors reuse the filtered view for 20s per isolate and Cloudflare location. */
+/** Visitors reuse the filtered view for up to 20s per isolate and Cloudflare location. */
 export async function readHubView(fresh: boolean): Promise<HubView> {
   return (await readHubViewWithSource(fresh)).view;
 }
