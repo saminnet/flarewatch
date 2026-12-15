@@ -89,15 +89,60 @@ it.each([{ released: [] }, { released: [0] }])(
   },
 );
 
-it('staleFinalAfterEarly returns unreleased alerts but no callbacks', () => {
-  const { early, final, rows, sweep } = setup();
+it('keeps the replay marker through two same-second finals', () => {
+  const { hub, early, final } = setup();
+  final('first', [], now, healthy);
+  const newer = [check('a', up(23)), healthy[1]!];
+  final('second', [], now, newer);
+  expect(early('first')).toBeNull();
+  expect(final('first')).toEqual({ updates: [], alerts: [] });
+  expect(hub.view().monitors.a).toMatchObject({ status: 'up', latest: { ping: 23, time: now } });
+});
+
+it.each(['early', 'final'] as const)(
+  'sweeps only after a newer completion and rejects both old RPCs after the %s sweep',
+  (sweeper) => {
+    const { hub, early, final, rows } = setup();
+    final('old', [], now, healthy);
+    expect(early('new', 0, now + 1, [])?.alerts).toEqual([]);
+    final('new', [], now + 1, healthy);
+    expect(rows()).toContainEqual({ key: 'early:old' });
+
+    if (sweeper === 'early') expect(early('sweep', 0, now + 2, [])?.alerts).toEqual([]);
+    else expect(final(undefined, [], now + 2, healthy).alerts).toEqual([]);
+    expect(rows()).not.toContainEqual({ key: 'early:old' });
+
+    const newer = hub.view();
+    expect(early('old')).toBeNull();
+    expect(final('old')).toEqual({ updates: [], alerts: [] });
+    expect(hub.view()).toEqual(newer);
+  },
+);
+
+it('hands back a pending alert once after two newer completions, without stale callbacks', () => {
+  const { hub, early, final, rows, sweep } = setup();
   const reply = early('stale');
-  expect(reply?.alerts).toHaveLength(1);
+  expect(reply?.alerts).toMatchObject([{ monitorId: 'a', kind: 'down' }]);
   final(undefined, [], now + 1, [a, b]);
+  final(undefined, [], now + 2, healthy);
+  const newer = hub.view();
   expect(final('stale')).toEqual({ updates: [], alerts: reply?.alerts });
+  expect(final('stale')).toEqual({ updates: [], alerts: [] });
   expect(early('stale', 1)).toBeNull();
-  expect(rows()).toEqual([{ key: 'early:stale' }]);
+  expect(hub.view()).toEqual(newer);
+  expect(rows()).toEqual([]);
   sweep();
+});
+
+it('sweeps at most 100 markers per call, even when all are redundant', () => {
+  const { final, rows } = setup();
+  for (let i = 0; i < 101; i++) final(`run-${i}`, [], now, healthy);
+  final(undefined, [], now + 1, healthy);
+  expect(rows()).toHaveLength(101);
+  final(undefined, [], now + 2, healthy);
+  expect(rows()).toHaveLength(1);
+  final(undefined, [], now + 3, healthy);
+  expect(rows()).toEqual([]);
 });
 
 it('crashedReservationSwept and a stale alert outcome does not override the new claim', () => {

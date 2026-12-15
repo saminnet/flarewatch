@@ -147,7 +147,7 @@ export class MonitorHub extends DurableObject<Env> {
       const reservation = (early && reservations.get(early.token)) ?? {
         state: ReservationState.Absent,
       };
-      this.reservations.sweep(reservations, now);
+      this.reservations.sweep(reservations, now, last);
       if (reservation.state === ReservationState.Consumed) return { updates: [], alerts: [] };
       const own = reservation.state === ReservationState.Reserved ? reservation : undefined;
       if (early) this.reservations.write(early.token, reservation, { type: 'record', now });
@@ -362,7 +362,7 @@ export class MonitorHub extends DurableObject<Env> {
       )
         return null;
       const settings = subscriberSettings(page, monitors);
-      this.reservations.sweep(reservations, now);
+      this.reservations.sweep(reservations, now, last);
       const related = new Set(
         monitors.flatMap(({ id, dependsOn }) => (dependsOn?.length ? [id, ...dependsOn] : [])),
       );

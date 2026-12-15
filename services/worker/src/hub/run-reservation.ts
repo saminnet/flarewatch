@@ -92,10 +92,20 @@ export class RunReservations {
     if (next !== reservation) setMeta(this.sql, PREFIX + token, JSON.stringify(next));
   }
 
-  sweep(reservations: ReadonlyMap<string, Reservation>, now: number): void {
+  sweep(
+    reservations: ReadonlyMap<string, Reservation>,
+    now: number,
+    last?: { value: string },
+  ): void {
+    const lastCompleted = Number(last?.value ?? 0);
     const expired: string[] = [];
     for (const [token, row] of reservations) {
-      if (row.state !== ReservationState.Absent && row.now <= now - TTL_SECONDS) {
+      // Same-second RPCs still need the token marker: the timestamp guard won't reject them.
+      if (
+        row.state !== ReservationState.Absent &&
+        (row.now <= now - TTL_SECONDS ||
+          (row.state === ReservationState.Consumed && row.now < lastCompleted))
+      ) {
         expired.push(PREFIX + token);
         if (expired.length === 100) break;
       }
