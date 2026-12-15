@@ -106,28 +106,32 @@ Uncomment the route in `apps/status-page/wrangler.jsonc` and set your domain. Th
 
 ## Cost
 
-A personal or small-team page costs nothing. These are the free tier limits that matter:
+FlareWatch can run on the Workers Free plan if your checks and traffic fit these limits:
 
-| Limit                               | What uses it                                                                                                   |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| 100,000 Worker requests/day         | Page views, API calls and heartbeat pings.                                                                     |
-| 100,000 Durable Object requests/day | Check runs (1,440 a day), page views, API calls and pings.                                                     |
-| 5 million rows read/day             | Check runs (about 9,000 a day, plus 1,440 per monitor) and page views (two rows per monitor each, plus a few). |
-| 100,000 rows written/day            | Check runs (about 2,900 a day), incidents, pings and edits.                                                    |
-| 1,000 KV writes/day                 | Sign-ins.                                                                                                      |
-| 5 cron triggers per account         | FlareWatch uses one.                                                                                           |
+| Limit                               | What uses it                                                       |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| 100,000 Worker requests/day         | Page views, API calls and heartbeat pings.                         |
+| 100,000 Durable Object requests/day | Check runs, alert writes, uncached page and API reads, and pings.  |
+| 5 million rows read/day             | Check runs, incident and alert processing, and uncached hub reads. |
+| 100,000 rows written/day            | Check runs, incidents, alert outcomes, pings and edits.            |
+| 1,000 KV writes/day                 | Sign-ins.                                                          |
+| 5 cron triggers per account         | FlareWatch uses one.                                               |
 
-Every check run is saved in the hub, the monitor Worker's Durable Object, so the charts get a sample every minute. For visitors, the status page keeps what it read from the hub for up to 20 seconds, and a monitor's response times for 30 seconds, so a busy page doesn't cost a hub request per view. It keeps them in memory and in Cloudflare's cache in each location. Signed-in views read monitor status from the hub every time. On a `workers.dev` address Cloudflare's cache does nothing, so only the memory copy helps. Page traffic is the limit you're most likely to reach.
+The minute cron schedules 1,440 runs a day, not 1,440 hub requests. A run with eligible failures can make extra hub writes to start alerts early. Row use depends on your monitors, outages and traffic. Check your Worker and Durable Object usage in the Cloudflare dashboard.
 
-An open, visible status page refreshes about once a minute, so one tab left open all day makes at least 1,400 Worker requests. A background tab makes none.
-
-A monitor that keeps going down and coming back up adds about 1,500 rows written a day, more if its error changes each time.
+A visitor view stays cached for up to 20 seconds in memory and, on a custom domain, in each Cloudflare location. A view fetched before the main page's next refresh window expires by the start of that window. If the next run is late, a view fetched after the window opens can still stay cached for 20 seconds. Public response-time charts use a separate 30-second cache. Signed-in monitor status reads bypass the visitor cache. On `workers.dev`, only the memory cache helps.
 
 See Cloudflare's [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/).
 
+## Timing in Worker logs
+
+In the monitor Worker's `Complete` log, compare `probeBatchMs` with `hubRecordRpcMs` to see whether the run spent its time on checks or the final hub call. When present, `firstFailedProbeToEarlyAttemptMs` measures time to the first early operator attempt, not to delivery. `deliveryWindowMs` covers the final operator sends.
+
+The status page samples `Visitor snapshot timing` logs. The source tells you whether the read came from memory, the location cache, or the hub, or fell back after a failure. `runAgeMs` is measured from the recorded run's start, not from when its results became visible.
+
 ## Hub location
 
-Cloudflare creates the hub near whatever first talks to it, and it stays there. If that was a check run in Singapore, every page view from Europe waits on a round trip to Singapore.
+Cloudflare creates the hub near whatever first talks to it, and it stays there. If that was a check run in Singapore, an uncached page view from Europe waits on a hub round trip.
 
 To pick the region, set `hubLocation` in `packages/config/src/worker.ts` before your first deploy, for example `hubLocation: 'weur'` for western Europe. Choose the region closest to most of your visitors. Cloudflare treats it as a hint, not a promise. It has no effect on a hub that already exists. Leave it out to let Cloudflare choose.
 

@@ -26,7 +26,7 @@
 - A failing check can be confirmed from a second place first, through Globalping or your own proxy, so one bad network path doesn't open an incident. You can also wait for a few failed checks in a row.
 - Checks inside your private network, through Workers VPC and a Cloudflare Tunnel.
 - Heartbeats for backups, cron jobs and CI. They ping when they finish, and you hear about it when one doesn't.
-- Alerts to Slack, Discord, Telegram, ntfy, email and [more](docs/alerts.md). When a shared proxy or server goes down, you get one alert, not ten. Each channel can watch only the monitors you pick, you can ask for a reminder while something stays down, and a run with many alerts can send one summary instead.
+- Alerts to Slack, Discord, Telegram, ntfy, email and [more](docs/alerts.md). An eligible failure can alert while unrelated checks are still running. Set up dependencies to avoid a flood of alerts when a shared proxy or server goes down, or use summaries to group a busy run's alerts.
 - A status page with uptime, response times, incident history, optional page-wide time zone and email subscriptions for outage updates. A slow monitor shows as degraded, maintenance windows can repeat, announcements and manual incidents with progress updates show under the status banner, and operators can acknowledge open incidents or run a check on the spot.
 - Sign-in with a password or your own identity provider (Pocket ID, Google, GitHub and others), for you and anyone you choose to let in. The whole page can be private too.
 - Badges as JSON or SVG, embeds, an Atom feed, a JSON API and a read-only `/mcp` endpoint for AI agents.
@@ -47,7 +47,7 @@ A monitor is one line:
 
 ## Cost
 
-Nothing, for a personal or small-team page. FlareWatch uses two Workers, a Durable Object, one KV namespace and one cron trigger, all within Cloudflare's free tier. The limit you're most likely to reach is 100,000 requests a day from page traffic. The [deploy guide](docs/deploy.md#cost) says what uses them.
+FlareWatch can run on Cloudflare's free tier. It uses two Workers, a Durable Object, one KV namespace and one cron trigger. The [deploy guide](docs/deploy.md#cost) shows what counts toward the limits.
 
 ## Compared to others
 
