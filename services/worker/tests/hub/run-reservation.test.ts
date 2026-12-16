@@ -1,6 +1,8 @@
 import { expect, it } from 'vite-plus/test';
 import type { AlertPolicy } from '../../src/hub/alerts';
-import { createHub } from '../helpers/hub';
+import { rewindStatements } from '../helpers/schema-rewind';
+import downgrade from '../../src/downgrade';
+import { createHub, hubNamespace } from '../helpers/hub';
 import { check, down, up } from '../helpers/check-records';
 
 const now = 1_800_000_000;
@@ -16,7 +18,12 @@ function setup() {
     hub.recordEarly(token, id, time, records, policy, false, {}, monitors);
   const final = (token?: string, released: number[] = [], time = now, records = [a, b]) =>
     hub.record(time, records, policy, false, {}, token ? { token, released } : undefined);
-  const rows = () => db.prepare("SELECT key FROM meta WHERE key LIKE 'early:%' ORDER BY key").all();
+  const rows = () =>
+    db
+      .prepare(`SELECT key FROM meta WHERE key LIKE 'early:%'
+    UNION ALL SELECT 'early:' || json_extract(j.value, '$[0]') AS key
+    FROM meta AS m, json_each(m.markers) AS j WHERE m.key = 'last_update' ORDER BY key`)
+      .all();
   const sweep = () => {
     final(undefined, [], now + 3602);
     expect(rows()).toEqual([]);
@@ -159,4 +166,157 @@ it('crashedReservationSwept and a stale alert outcome does not override the new 
       alert_run: 2,
     },
   );
+});
+
+it.each([0, 1])('spills only beyond 8192 encoded bytes (extra bytes: %i)', (extra) => {
+  const { db, final, rows, early } = setup();
+  const fixed = JSON.stringify([['', { state: 'consumed', now }]]).length;
+  const token = 'é'.repeat(4000) + 'x'.repeat(8192 - fixed - 8000 + extra);
+  final(token, [], now, healthy);
+  expect(
+    db
+      .prepare("SELECT length(CAST(markers AS BLOB)) AS bytes FROM meta WHERE key='last_update'")
+      .get(),
+  ).toEqual({ bytes: extra ? 2 : 8192 });
+  expect(rows()).toEqual([{ key: `early:${token}` }]);
+  expect(early(token)).toBeNull();
+});
+
+it('keeps handbacks across an upgrade, a restart and a failed mixed-layout write', () => {
+  const { db, rows } = setup();
+  const applied = db.prepare('SELECT MAX(id) AS id FROM _migrations').get()!.id;
+  db.exec(rewindStatements(Number(applied), 19).join(';'));
+  db.exec(`INSERT INTO meta(key,value,runs) VALUES ('last_update','0',1),
+    ('early:legacy','{"state":"reserved","now":1800000000,"run":1,"batches":[{"id":0,"applied":[],"alerts":[],"updates":[]}]}',0)`);
+  const hub = createHub(db).hub;
+  const reply = hub.recordEarly('pending', 0, now, [a], policy, false, {}, monitors);
+  expect(reply?.alerts).toMatchObject([{ monitorId: 'a', kind: 'down' }]);
+  expect(rows()).toEqual([{ key: 'early:legacy' }, { key: 'early:pending' }]);
+  db.exec(`CREATE TRIGGER reject_update BEFORE UPDATE ON meta WHEN NEW.key = 'last_update'
+    BEGIN SELECT RAISE(ABORT, 'storage failed'); END`);
+  const finish = () =>
+    createHub(db).hub.record(now, [a, b], policy, false, {}, { token: 'legacy', released: [] });
+  expect(finish).toThrow('storage failed');
+  db.exec('DROP TRIGGER reject_update');
+  expect(finish().alerts).toMatchObject([{ monitorId: 'b' }]);
+  expect(finish()).toEqual({ updates: [], alerts: [] });
+  const retry = () =>
+    createHub(db).hub.record(now, [a, b], policy, false, {}, { token: 'pending', released: [] });
+  expect(retry().alerts).toEqual(reply?.alerts);
+  expect(retry()).toEqual({ updates: [], alerts: [] });
+});
+
+it('spills an existing marker when latest samples leave too little room', () => {
+  const { db, early, rows, final } = setup();
+  const reply = early('pending');
+  const samples = JSON.stringify({ a: { ping: 1, loc: 'é'.repeat(949940), time: now } });
+  db.prepare("UPDATE meta SET latest=? WHERE key='last_update'").run(samples);
+  early('other', 0, now, []);
+  expect(db.prepare("SELECT key FROM meta WHERE key='early:pending'").get()).toEqual({
+    key: 'early:pending',
+  });
+  expect(rows()).toHaveLength(2);
+  expect(final('pending').alerts).toEqual([
+    ...reply!.alerts,
+    expect.objectContaining({ monitorId: 'b', kind: 'down', run: 1 }),
+  ]);
+});
+
+it('refuses a downgrade until the handback and confirmation, then preserves replay protection', () => {
+  const { hub, db, early, final, rows } = setup();
+  const prepare = () => hub.prepareReservationDowngrade();
+  early('pending');
+  expect(prepare).toThrow('Unfinished early check');
+  const reply = final('pending', [], now, [a]);
+  expect(reply.alerts).toMatchObject([{ monitorId: 'a' }]);
+  expect(prepare).toThrow('Unconfirmed alert delivery');
+  final(undefined, [], now + 1, healthy);
+  expect(prepare).toThrow('Unconfirmed alert delivery');
+  hub.confirmAlerts(reply.alerts.map((alert) => ({ ...alert, delivered: true })));
+  db.exec(
+    `CREATE TRIGGER reject_export BEFORE UPDATE ON meta BEGIN SELECT RAISE(ABORT, 'export failed'); END`,
+  );
+  expect(prepare).toThrow('export failed');
+  expect(rows()).toEqual([{ key: 'early:pending' }]);
+  db.exec('DROP TRIGGER reject_export');
+  prepare();
+  prepare();
+  expect(db.prepare("SELECT markers FROM meta WHERE key='last_update'").get()).toEqual({
+    markers: '[]',
+  });
+  expect(db.prepare("SELECT value FROM meta WHERE key='early:pending'").get()).toEqual({
+    value: JSON.stringify({ state: 'consumed', now }),
+  });
+  expect(early('pending')).toBeNull();
+});
+
+it('reconciles identical reservations without repeating a handback or reopening a consumed token', () => {
+  const { db, early, final, rows } = setup();
+  const duplicate = () =>
+    db.exec(`INSERT INTO meta(key,value)
+    SELECT 'early:copy',json_extract(markers,'$[0][1]') FROM meta WHERE key='last_update'`);
+  const reply = early('copy');
+  expect(reply?.alerts).toMatchObject([{ monitorId: 'a' }]);
+  duplicate();
+  expect(rows()).toHaveLength(2);
+  expect(final('copy', [], now, [a]).alerts).toEqual(reply?.alerts);
+  expect(rows()).toEqual([{ key: 'early:copy' }]);
+  duplicate();
+  expect(early('copy')).toBeNull();
+  expect(rows()).toEqual([{ key: 'early:copy' }]);
+  expect(final('copy')).toEqual({ updates: [], alerts: [] });
+});
+
+it('refuses conflicting copies even at the same timestamp and rolls back earlier repairs', () => {
+  const { db, early, final, hub, rows } = setup();
+  early('a');
+  early('b', 0, now, [b]);
+  db.exec(`INSERT INTO meta(key,value) SELECT 'early:a',json_extract(markers,'$[0][1]') FROM meta WHERE key='last_update';
+    INSERT INTO meta(key,value) VALUES ('early:b','{"state":"consumed","now":1800000000}')`);
+  const before = hub.view();
+  expect(() => final('b')).toThrow(
+    'Conflicting early reservation: pause checks and follow docs/deploy.md',
+  );
+  expect(rows()).toHaveLength(4);
+  expect(hub.view()).toEqual(before);
+});
+
+it('exports only on the explicit maintenance POST, not on restart or ordinary requests', async () => {
+  const { db, final } = setup();
+  final('closed', [], now, healthy);
+  const env = { MONITOR_HUB: hubNamespace(createHub(db).hub) };
+  const send = (method: string, path: string) =>
+    downgrade.fetch(new Request(`https://internal${path}`, { method }), env);
+  expect((await send('GET', '/prepare-downgrade')).status).toBe(404);
+  expect((await send('POST', '/trigger')).status).toBe(404);
+  const marker = db.prepare("SELECT key FROM meta WHERE key='early:closed'");
+  expect(marker.get()).toBeUndefined();
+  expect((await send('POST', '/prepare-downgrade')).status).toBe(204);
+  expect(marker.get()).toEqual({ key: 'early:closed' });
+});
+
+it('matches reordered fields and rejects a different inline batch for the same token', () => {
+  const { db, early, rows, final } = setup();
+  const reply = early('copy');
+  db.exec(`INSERT INTO meta(key,value) SELECT 'early:copy',json_object(
+    'batches',json_extract(markers,'$[0][1].batches'),'run',1,'now',1800000000,'state','reserved')
+    FROM meta WHERE key='last_update'`);
+  expect(early('copy')).toBeNull();
+  expect(rows()).toHaveLength(1);
+  db.exec(`UPDATE meta SET markers=json_insert(markers,'$[#]',
+    json_set(json_extract(markers,'$[0]'),'$[1].batches[0].alerts',json('[]')))
+    WHERE key='last_update'`);
+  expect(reply?.alerts).toHaveLength(1);
+  expect(() => final('copy')).toThrow('Conflicting early reservation');
+  expect(rows()).toHaveLength(2);
+});
+
+it('refuses export while a subscriber alarm still has mail to send', () => {
+  const { hub, db, final } = setup();
+  final('closed', [], now, healthy);
+  db.exec(
+    `INSERT INTO subscriber_outbox(kind,payload,created_at) VALUES ('confirm','{}',1800000000)`,
+  );
+  expect(() => hub.prepareReservationDowngrade()).toThrow('Pending subscriber mail');
+  expect(db.prepare("SELECT key FROM meta WHERE key='early:closed'").get()).toBeUndefined();
 });

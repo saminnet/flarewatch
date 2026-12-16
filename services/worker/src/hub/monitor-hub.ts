@@ -105,7 +105,6 @@ export class MonitorHub extends DurableObject<Env> {
   private readonly incidents: Incidents;
   private readonly alerts: Alerts;
   private readonly subscribers: Subscribers;
-  private readonly reservations: RunReservations;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -114,7 +113,10 @@ export class MonitorHub extends DurableObject<Env> {
     this.incidents = new Incidents(this.sql);
     this.alerts = new Alerts(this.sql);
     this.subscribers = new Subscribers(this.sql);
-    this.reservations = new RunReservations(this.sql);
+  }
+
+  prepareReservationDowngrade(): void {
+    RunReservations.prepareDowngrade(this.sql);
   }
 
   claimInitialCheck(nowMs: number): boolean {
@@ -143,20 +145,27 @@ export class MonitorHub extends DurableObject<Env> {
     early?: EarlyHandback,
   ): RecordReply {
     return this.sql.transaction(() => {
-      const { last, reservations } = this.reservations.read();
-      const reservation = (early && reservations.get(early.token)) ?? {
+      const snapshot = new RunReservations(this.sql);
+      const { last } = snapshot;
+      const reservation = (early && snapshot.reservations.get(early.token)) ?? {
         state: ReservationState.Absent,
       };
-      this.reservations.sweep(reservations, now, last);
-      if (reservation.state === ReservationState.Consumed) return { updates: [], alerts: [] };
+      snapshot.sweep(now);
+      if (reservation.state === ReservationState.Consumed) {
+        snapshot.save();
+        return { updates: [], alerts: [] };
+      }
       const own = reservation.state === ReservationState.Reserved ? reservation : undefined;
-      if (early) this.reservations.write(early.token, reservation, { type: 'record', now });
+      if (early) snapshot.write(early.token, reservation, { type: 'record', now });
       const handback =
         own?.batches.flatMap((batch) => (early?.released.includes(batch.id) ? [] : batch.alerts)) ??
         [];
       // A run that outlasted a later one would put older results over newer ones.
-      if (last && now < Number(last.value)) return { updates: [], alerts: handback };
-      const newer = this.reservations.newerMonitors(reservations, now, early?.token);
+      if (last && now < Number(last.value)) {
+        snapshot.save();
+        return { updates: [], alerts: handback };
+      }
+      const newer = snapshot.newerMonitors(now, early?.token);
       const applied = new Set(own?.batches.flatMap((batch) => batch.applied));
       const skip = (id: string) => applied.has(id) || newer.has(id);
       const monitors = records.map(({ monitor }) => monitor);
@@ -299,11 +308,9 @@ export class MonitorHub extends DurableObject<Env> {
           this.sql.exec('DELETE FROM maintenances WHERE id = ?', maintenance.id);
         }
       }
-      this.sql.exec(
-        `INSERT INTO meta (key, value, runs, latest) VALUES ('last_update', ?, ?, ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value, runs = excluded.runs, latest = excluded.latest`,
-        String(now),
+      snapshot.save(
         Math.max(last?.runs ?? 0, run),
+        String(now),
         JSON.stringify(
           Object.fromEntries(
             records.flatMap(({ monitor }) => {
@@ -349,8 +356,9 @@ export class MonitorHub extends DurableObject<Env> {
     monitors: Monitor[],
   ): (RecordReply & { run: number }) | null {
     return this.sql.transaction(() => {
-      const { last, reservations } = this.reservations.read();
-      const reservation = reservations.get(token) ?? { state: ReservationState.Absent };
+      const snapshot = new RunReservations(this.sql);
+      const { last } = snapshot;
+      const reservation = snapshot.reservations.get(token) ?? { state: ReservationState.Absent };
       if (reservation.state === ReservationState.Consumed || (last && now < Number(last.value)))
         return null;
       const own = reservation.state === ReservationState.Reserved ? reservation : undefined;
@@ -362,7 +370,7 @@ export class MonitorHub extends DurableObject<Env> {
       )
         return null;
       const settings = subscriberSettings(page, monitors);
-      this.reservations.sweep(reservations, now, last);
+      snapshot.sweep(now);
       const related = new Set(
         monitors.flatMap(({ id, dependsOn }) => (dependsOn?.length ? [id, ...dependsOn] : [])),
       );
@@ -377,7 +385,7 @@ export class MonitorHub extends DurableObject<Env> {
           )
           .map(({ id }) => id),
       );
-      const excluded = this.reservations.newerMonitors(reservations, now, token);
+      const excluded = snapshot.newerMonitors(now, token);
       for (const batch of own?.batches ?? [])
         for (const monitorId of batch.applied) excluded.add(monitorId);
       const selected = new Map<string, { monitor: MonitorTarget; result: CheckResult }>();
@@ -395,13 +403,6 @@ export class MonitorHub extends DurableObject<Env> {
       }
       const applied = monitors.filter(({ id }) => selected.has(id)).map(({ id }) => id);
       const run = own?.run ?? (last?.runs ?? 0) + 1;
-      if (!own) {
-        this.sql.exec(
-          `INSERT INTO meta (key, value, runs) VALUES ('last_update', '0', ?)
-           ON CONFLICT (key) DO UPDATE SET runs = excluded.runs`,
-          run,
-        );
-      }
       const rows = new Map(
         this.sql
           .exec<MonitorRow>(
@@ -437,12 +438,13 @@ export class MonitorHub extends DurableObject<Env> {
         this.storeSubscriberSettings(settings, page, now);
         this.enqueueAlerts(alerts, updates, open, monitors, now, run, policy);
       }
-      this.reservations.write(token, reservation, {
+      snapshot.write(token, reservation, {
         type: 'recordEarly',
         now,
         run,
         batch: { id, applied, alerts, updates },
       });
+      snapshot.save(Math.max(last?.runs ?? 0, run));
       return { run, updates, alerts };
     });
   }

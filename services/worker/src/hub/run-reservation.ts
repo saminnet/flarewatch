@@ -1,6 +1,7 @@
+import { isJsonObject } from '@flarewatch/shared';
 import type { Alert } from './alerts';
 import type { IncidentUpdate } from './incidents';
-import { setMeta, type Sql } from './sql';
+import { ROW_BYTES, utf8Bytes, setMeta, type Sql } from './sql';
 
 export const MAX_EARLY_RECORDS = 2;
 
@@ -52,34 +53,95 @@ function step(reservation: Reservation, event: Event): Reservation {
 const PREFIX = 'early:';
 const TTL_SECONDS = 3600;
 
-export class RunReservations {
-  constructor(private readonly sql: Sql) {}
+const INLINE_BYTES = 8192;
+type Meta = { key: string; value: string; runs: number; latest: string; markers: string };
 
-  read() {
-    const rows = this.sql.exec<{ key: string; value: string; runs: number; latest: string }>(
-      "SELECT key, value, runs, latest FROM meta WHERE key BETWEEN 'early:' AND 'last_update'",
+function orderedJson(row: Reservation): string {
+  return JSON.stringify(row, (_, value: unknown) =>
+    isJsonObject(value)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, value[key]]),
+        )
+      : value,
+  );
+}
+
+function requireSameReservation(a: Reservation, b: Reservation): void {
+  if (orderedJson(a) !== orderedJson(b))
+    throw new Error('Conflicting early reservation: pause checks and follow docs/deploy.md');
+}
+
+// One snapshot per synchronous hub transaction. Never reuse it across RPCs.
+export class RunReservations {
+  readonly last: Meta | undefined;
+  readonly reservations = new Map<string, Reservation>();
+  private readonly inline = new Map<string, Reservation>();
+
+  constructor(private readonly sql: Sql) {
+    const rows = sql.exec<Meta>(
+      "SELECT key, value, runs, latest, markers FROM meta WHERE key BETWEEN 'early:' AND 'last_update'",
     );
-    const reservations = new Map(
-      rows
-        .filter(({ key }) => key.startsWith(PREFIX))
-        .map(({ key, value }) => {
-          // SAFETY: this module is the only writer of values under PREFIX.
-          return [key.slice(PREFIX.length), JSON.parse(value) as Reservation] as const;
-        }),
-    );
-    return {
-      last: rows.find(({ key }) => key === 'last_update'),
-      reservations,
-    };
+    this.last = rows.find(({ key }) => key === 'last_update');
+    // SAFETY: this module owns both formats and writes the same step result to each.
+    const entries = JSON.parse(this.last?.markers ?? '[]') as [string, Reservation][];
+    for (const [token, row] of entries) {
+      const copy = this.inline.get(token);
+      if (copy) requireSameReservation(copy, row);
+      this.inline.set(token, row);
+      this.reservations.set(token, row);
+    }
+    for (const { key, value } of rows) {
+      if (!key.startsWith(PREFIX)) continue;
+      const token = key.slice(PREFIX.length);
+      // SAFETY: only this module writes the early: keys, including before migration 20.
+      const row = JSON.parse(value) as Reservation;
+      const copy = this.inline.get(token);
+      if (copy) {
+        requireSameReservation(copy, row);
+        sql.exec('DELETE FROM meta WHERE key = ?', key);
+      } else {
+        this.reservations.set(token, row);
+      }
+    }
   }
 
-  newerMonitors(
-    reservations: ReadonlyMap<string, Reservation>,
-    now: number,
-    token?: string,
-  ): Set<string> {
+  // Only for the paused downgrade build in docs/deploy.md, never on a check run.
+  static prepareDowngrade(sql: Sql): void {
+    sql.transaction(() => {
+      const snapshot = new RunReservations(sql);
+      if (
+        [...snapshot.reservations.values()].some((row) => row.state !== ReservationState.Consumed)
+      )
+        throw new Error('Unfinished early check');
+      if (sql.exec('SELECT 1 FROM subscriber_outbox LIMIT 1').length)
+        throw new Error('Pending subscriber mail');
+      // An incident can close before its down alert is confirmed.
+      let after = 0;
+      for (;;) {
+        const page = sql.exec<{ id: number; alert: string }>(
+          'SELECT id, alert FROM incidents WHERE id > ? ORDER BY id LIMIT 256',
+          after,
+        );
+        if (page.some((row) => row.alert === 'sending'))
+          throw new Error('Unconfirmed alert delivery');
+        const last = page[page.length - 1];
+        if (!last) break;
+        after = last.id;
+      }
+      for (const [token, row] of snapshot.inline) setMeta(sql, PREFIX + token, JSON.stringify(row));
+      if (!snapshot.inline.size) return;
+      sql.exec("UPDATE meta SET markers = '[]' WHERE key = 'last_update'");
+      const restored = new RunReservations(sql);
+      if (restored.inline.size || restored.reservations.size !== snapshot.reservations.size)
+        throw new Error('Incomplete reservation export');
+    });
+  }
+
+  newerMonitors(now: number, token?: string): Set<string> {
     const newer = new Set<string>();
-    for (const [otherToken, row] of reservations) {
+    for (const [otherToken, row] of this.reservations) {
       if (otherToken !== token && row.state === ReservationState.Reserved && row.now > now) {
         for (const batch of row.batches) for (const id of batch.applied) newer.add(id);
       }
@@ -89,25 +151,67 @@ export class RunReservations {
 
   write(token: string, reservation: Reservation, event: Event): void {
     const next = step(reservation, event);
-    if (next !== reservation) setMeta(this.sql, PREFIX + token, JSON.stringify(next));
+    if (reservation.state === ReservationState.Absent || this.inline.has(token)) {
+      this.inline.set(token, next);
+    } else {
+      setMeta(this.sql, PREFIX + token, JSON.stringify(next));
+    }
   }
 
-  sweep(
-    reservations: ReadonlyMap<string, Reservation>,
-    now: number,
-    last?: { value: string },
+  save(
+    runs = this.last?.runs ?? 0,
+    value = this.last?.value ?? '0',
+    latest = this.last?.latest ?? '{}',
   ): void {
-    const lastCompleted = Number(last?.value ?? 0);
+    // Reserve room for the key, timestamp, integer and SQLite record header.
+    const limit = this.inline.size
+      ? Math.min(INLINE_BYTES, ROW_BYTES - utf8Bytes(latest) - 128)
+      : 0;
+    const entries: string[] = [];
+    let used = 2;
+    for (const [token, row] of this.inline) {
+      const entry = JSON.stringify([token, row]);
+      const size = utf8Bytes(entry) + (entries.length ? 1 : 0);
+      if (used + size <= limit) {
+        entries.push(entry);
+        used += size;
+      } else {
+        setMeta(this.sql, PREFIX + token, JSON.stringify(row));
+      }
+    }
+    const markers = '[' + entries.join(',') + ']';
+    if (
+      this.last &&
+      runs === this.last.runs &&
+      value === this.last.value &&
+      latest === this.last.latest &&
+      markers === this.last.markers
+    )
+      return;
+    this.sql.exec(
+      `INSERT INTO meta (key, value, runs, latest, markers) VALUES ('last_update', ?, ?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value, runs = excluded.runs,
+         latest = excluded.latest, markers = excluded.markers`,
+      value,
+      runs,
+      latest,
+      markers,
+    );
+  }
+
+  sweep(now: number): void {
+    const lastCompleted = Number(this.last?.value ?? 0);
+    let count = 0;
     const expired: string[] = [];
-    for (const [token, row] of reservations) {
+    for (const [token, row] of this.reservations) {
       // Same-second RPCs still need the token marker: the timestamp guard won't reject them.
       if (
         row.state !== ReservationState.Absent &&
         (row.now <= now - TTL_SECONDS ||
           (row.state === ReservationState.Consumed && row.now < lastCompleted))
       ) {
-        expired.push(PREFIX + token);
-        if (expired.length === 100) break;
+        if (!this.inline.delete(token)) expired.push(PREFIX + token);
+        if (++count === 100) break;
       }
     }
     if (expired.length > 0)

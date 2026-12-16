@@ -158,6 +158,23 @@ Don't pick the option in the **Sync fork** menu that discards your commits, and 
 
 A push to `main` starts the deploy, as in step 5. If a sync on GitHub didn't start it, run **CI and Deploy** from the **Actions** tab, or `gh workflow run "CI and Deploy" --repo <you>/flarewatch`.
 
+## Rolling back early alert storage
+
+Upgrades are automatic. To undo a change, keep the current hub code and schema if you can. Don't roll the Worker back to 3.7.0. It can't read early alert reservations, even in separate rows.
+
+Only use this procedure for a build that already reads `early:` rows but can't read inline markers. Try it on a copy first.
+
+1. Pause scheduled and manual checks. Block other writers and let in-flight calls finish. Turning off cron does not stop subscriber alarms. Let the mail queue drain before deploying the temporary build. Match outstanding deliveries against receiver logs. If you can't account for a send, stop and keep the current version. Waiting for markers to expire isn't proof of delivery.
+2. For the temporary build, set `main = "src/downgrade.ts"` and `crons = []` in `services/worker/wrangler.toml`. Keep the same Worker name and hub binding. Keep public routes, previews and `workers.dev` off. Deploy only the monitor Worker. Normal requests won't work during maintenance.
+3. From a trusted Worker with the private service binding, call `await env.MONITOR_WORKER.fetch('https://internal/prepare-downgrade', { method: 'POST' })` once. Only this call checks incident history. It refuses unfinished checks, queued subscriber mail and unconfirmed down alerts. It moves replay markers to separate rows and verifies the export in one transaction.
+4. Require a 204 response. If the call fails or you can't rule out new writes, stop and restore the current build. Otherwise deploy the separate-row reader before you resume checks. Restore the normal entry point and schedule. Leave migration 20 in place.
+
+### Conflicting early reservations
+
+If you skip the export, an older Worker can leave a second copy of a reservation. The current hub removes identical copies. If the copies differ, it stops recording checks rather than guessing which alert was sent.
+
+Pause checks and keep both copies. Compare the `early:` row and its entry in the `markers` column of `last_update` against the run logs and the receiver's delivery records. A timestamp alone can't tell you which copy to keep. Test the repair on a database copy first. Remove only the copy you can prove is stale, then verify the incident and delivery state before resuming. If the evidence is incomplete, leave both copies intact and keep checks paused.
+
 ## Upgrading from 1.x
 
 3.0 can't read 1.x data. Update to 2.3.1 first and follow [its upgrade steps](https://github.com/saminnet/flarewatch/blob/v2.3.1/docs/deploy.md#upgrading-from-1x), which copy your history across. Then update to the latest release. The 3.0.0 entry in the [changelog](../CHANGELOG.md) has the git commands. If you skip that step, the deploy stops and says so.
