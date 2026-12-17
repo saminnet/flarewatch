@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parseHeartbeatSignal, parseHeartbeatState } from '../src/config';
+import { isHubView, isVisitorView, parseHeartbeatSignal, parseHeartbeatState } from '../src/config';
 import { isJsonObject } from '../src/utils';
 
 const signal = {
@@ -35,6 +35,12 @@ describe('stored heartbeat parsing', () => {
     ).toEqual(state);
   });
 
+  it('keeps how late a run was', () => {
+    const late = { ...signal, runs: [{ at: 200, outcome: 'late', startedAt: 190, lateSec: 30 }] };
+    expect(parseHeartbeatSignal(late)).toEqual(late);
+    expect(parseHeartbeatState({ ...late, status: 'up' })).toEqual({ ...late, status: 'up' });
+  });
+
   it.each(
     [
       null,
@@ -48,6 +54,7 @@ describe('stored heartbeat parsing', () => {
       { runs: [{ outcome: 'ok' }] },
       { runs: [{ at: 1, outcome: 'unknown' }] },
       { runs: [{ at: 1, outcome: 'ok', startedAt: 'now' }] },
+      { runs: [{ at: 1, outcome: 'late', lateSec: 'soon' }] },
       { lastSuccess: Infinity },
       { lastFail: NaN },
     ].map((value: unknown) => ({ value })),
@@ -67,5 +74,26 @@ describe('stored heartbeat parsing', () => {
     {},
   ])('rejects malformed stored state %j', (value) => {
     expect(parseHeartbeatState(value)).toBeNull();
+  });
+});
+
+describe('hub view guards', () => {
+  const viewWith = (run: unknown) => ({
+    lastUpdate: 300,
+    maintenances: [],
+    announcements: [],
+    monitors: {
+      backup: { status: 'up', incidents: [], heartbeat: { status: 'up', runs: [run] } },
+    },
+  });
+
+  it.each([isHubView, isVisitorView])('accepts a run with a numeric lateSec', (guard) => {
+    expect(guard(viewWith({ at: 200, outcome: 'late', lateSec: 30 }))).toBe(true);
+  });
+
+  it.each([isHubView, isVisitorView])('rejects a run whose lateSec is not a number', (guard) => {
+    for (const lateSec of ['soon', null, NaN]) {
+      expect(guard(viewWith({ at: 200, outcome: 'late', lateSec }))).toBe(false);
+    }
   });
 });

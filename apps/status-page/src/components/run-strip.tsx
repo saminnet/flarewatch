@@ -10,7 +10,7 @@ import { HEARTBEAT_RUN_HISTORY } from '@flarewatch/shared';
 import { Tooltip, TooltipContent } from '@/components/ui/tooltip';
 import { RunCell } from '@/components/ui/status-cell';
 import { formatDuration, formatPageTime } from '@/lib/date';
-import { runLatenessSec, type HeartbeatView } from '@/lib/heartbeat';
+import type { HeartbeatView } from '@/lib/heartbeat';
 import { useContainerWidth } from '@/lib/hooks/use-container-width';
 import { STATUS_BAR } from '@/lib/constants';
 import { cn } from '@/lib/utils';
@@ -59,10 +59,7 @@ function Rule() {
   return <div aria-hidden="true" className="mx-0.5 w-px flex-none self-stretch bg-border" />;
 }
 
-type Slot =
-  | { kind: 'blank' }
-  | { kind: 'run'; run: HeartbeatRun; index: number }
-  | { kind: 'running' };
+type Slot = { kind: 'blank' } | { kind: 'run'; run: HeartbeatRun } | { kind: 'running' };
 
 interface StripCellsProps {
   slots: Slot[];
@@ -70,7 +67,6 @@ interface StripCellsProps {
   nextKind: NextCellKind;
   nextDetail: string;
   summary: string;
-  runDetail: (run: HeartbeatRun, index: number) => string;
   runningDetail: string;
   groupRef?: Ref<HTMLDivElement>;
 }
@@ -81,7 +77,6 @@ function StripCells({
   nextKind,
   nextDetail,
   summary,
-  runDetail,
   runningDetail,
   groupRef,
 }: StripCellsProps) {
@@ -136,7 +131,7 @@ function StripCells({
               />
             );
           }
-          const detail = slot.kind === 'run' ? runDetail(slot.run, slot.index) : runningDetail;
+          const detail = slot.kind === 'run' ? runDetail(slot.run) : runningDetail;
           return (
             <CellTooltip
               key={position}
@@ -163,20 +158,12 @@ function StripCells({
   );
 }
 
-function runDetail(
-  run: HeartbeatRun,
-  index: number,
-  runs: HeartbeatRun[],
-  periodSeconds: number | undefined,
-  graceSeconds: number | undefined,
-): string {
+function runDetail(run: HeartbeatRun): string {
   const time = formatPageTime(run.at);
   if (run.outcome === 'late') {
-    const lateBySec = runLatenessSec(runs, index, periodSeconds, graceSeconds);
-    if (lateBySec > 0) {
-      return `Received ${formatDuration(lateBySec * 1000)} late`;
-    }
-    return `Completed late at ${time}`;
+    return run.lateSec !== undefined && run.lateSec > 0
+      ? `Received ${formatDuration(run.lateSec * 1000)} late`
+      : `Completed late at ${time}`;
   }
   if (run.outcome === 'fail') return `Failed at ${time}`;
   if (run.outcome === 'miss') return `Missed, expected ${time}`;
@@ -206,15 +193,7 @@ function nextCell(heartbeat: HeartbeatView) {
   return { nextKind, nextDetail };
 }
 
-export function RunStrip({
-  heartbeat,
-  periodSeconds,
-  graceSeconds,
-}: {
-  heartbeat: HeartbeatView;
-  periodSeconds?: number;
-  graceSeconds?: number;
-}) {
+export function RunStrip({ heartbeat }: { heartbeat: HeartbeatView }) {
   const { ref, width, isReady } = useContainerWidth();
 
   const runs = heartbeat.runs ?? [];
@@ -234,7 +213,7 @@ export function RunStrip({
 
   const { nextKind, nextDetail } = nextCell(heartbeat);
 
-  const filled: Slot[] = runs.map((run, index) => ({ kind: 'run', run, index }));
+  const filled: Slot[] = runs.map((run) => ({ kind: 'run', run }));
   if (running) filled.push({ kind: 'running' });
   const slots: Slot[] = [
     ...Array.from({ length: HEARTBEAT_RUN_HISTORY - filled.length }, (): Slot => ({
@@ -251,8 +230,6 @@ export function RunStrip({
     nextDetail,
     summary,
     runningDetail,
-    runDetail: (run: HeartbeatRun, index: number) =>
-      runDetail(run, index, runs, periodSeconds, graceSeconds),
   };
 
   return (
