@@ -19,6 +19,7 @@ const domainSchema = z.object({
   ldhName: z.string(),
   events: z.array(z.object({ eventAction: z.string(), eventDate: z.string() })),
 });
+export const MAX_RDAP_REDIRECTS = 20;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 export async function checkDomain(
@@ -69,7 +70,7 @@ export async function checkDomain(
       const next = location ? URL.parse(location, url.toString()) : null;
       if (!next || next.protocol !== 'https:' || next.username || next.password)
         return failure('Invalid RDAP redirect', latency());
-      if (redirects >= 20) return failure('Too many RDAP redirects', latency());
+      if (redirects >= MAX_RDAP_REDIRECTS) return failure('Too many RDAP redirects', latency());
       if (budget.subrequests < 1 || budget.deadline <= Date.now())
         return failure('No run budget left for RDAP redirect', latency());
       budget.subrequests--;
