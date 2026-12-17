@@ -4,7 +4,6 @@ import {
   NOTIFICATION_TEMPLATES,
   type AccessConfig,
   type Announcement,
-  type CheckResultWithLocation,
   type EmailAlert,
   type HeartbeatSignal,
   type HeartbeatState,
@@ -17,7 +16,8 @@ import {
   type HubView,
   type Webhook,
 } from './types';
-import { isNormalizedMaintenance, knownZone, normalizeMaintenance } from './maintenance';
+import { asTypeGuard, type SchemaOutput } from './guards';
+import { isValidMaintenance, knownZone } from './maintenance';
 import { isValidAnnouncement, isVisitorAnnouncement } from './announcement';
 import { HEADER_NAME, isJsonObject, isNonEmptyString, isSecureUrl, jsonPathKeys } from './utils';
 
@@ -129,41 +129,6 @@ function isAllowedPayload(
 ): boolean {
   if (payloadType === undefined || payloadType === 'json' || isJsonObject(payload)) return true;
   return template !== undefined && (payload === undefined || payload === null);
-}
-
-function asTypeGuard<T>(schema: z.ZodMiniType<SchemaOutput<T>>): (value: unknown) => value is T {
-  return (value): value is T => schema.safeParse(value).success;
-}
-
-type Prev = [never, 0, 1, 2, 3];
-
-/**
- * zod types every optional key as `T | undefined`, which the exact-optional types in types.ts do
- * not. Loosening a target type this way keeps `z.ZodMiniType<SchemaOutput<T>>` a real constraint:
- * a schema that drops a field or changes its type stops compiling. The depth stops the recursion
- * short of the self-referential JsonValue, which TS cannot expand.
- */
-type SchemaOutput<T, Depth extends number = 4> = Depth extends 0
-  ? unknown
-  : { [K in keyof T]: SchemaOutput<T[K], Prev[Depth]> | undefined };
-
-/** The record to store: its id and times plus the window as normalizeMaintenance returns it. */
-export function toStoredMaintenance(value: unknown, { capped = true } = {}): Maintenance | null {
-  if (!isJsonObject(value) || !isNonEmptyString(value.id)) return null;
-  const { createdAt, updatedAt } = value;
-  if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return null;
-  if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) return null;
-  const result = normalizeMaintenance(value, { capped });
-  if ('error' in result) return null;
-  return { ...result.value, id: value.id, createdAt, updatedAt };
-}
-
-/**
- * A stored window, already normalized: one that is not would reach the schedule maths raw. Size
- * caps are not checked, so a window stored before them still loads.
- */
-export function isValidMaintenance(value: unknown): value is Maintenance {
-  return toStoredMaintenance(value, { capped: false }) !== null && isNormalizedMaintenance(value);
 }
 
 function nonEmptyString(field: string) {
@@ -667,6 +632,7 @@ const heartbeatRunSchema = z.object({
   at: z.number(),
   outcome: z.enum(['ok', 'late', 'fail', 'miss']),
   startedAt: z.exactOptional(z.number()),
+  lateSec: z.exactOptional(z.number()),
 });
 
 const heartbeatSignalShape = {
@@ -878,31 +844,3 @@ export const isVisitorView = asTypeGuard<HubView>(viewSchema(isVisitorAnnounceme
 const isAccessConfig = asTypeGuard<AccessConfig>(accessConfigSchema);
 const isWebhook = asTypeGuard<Webhook>(webhookSchema);
 export const isLatencySamples = asTypeGuard<LatencySample[]>(z.array(latencySampleSchema));
-
-const checkResultWithLocationSchema: z.ZodMiniType<SchemaOutput<CheckResultWithLocation>> =
-  z.object({
-    location: z.string(),
-    result: z.discriminatedUnion('ok', [
-      z.object({
-        ok: z.literal(true),
-        latency: z.number(),
-        warning: z.exactOptional(z.object({ text: z.string(), expiryDate: z.number() })),
-        ssl: z.exactOptional(
-          z.object({
-            expiryDate: z.number(),
-            daysUntilExpiry: z.number(),
-            issuer: z.exactOptional(z.string()),
-            subject: z.exactOptional(z.string()),
-          }),
-        ),
-      }),
-      z.object({ ok: z.literal(false), error: z.string(), latency: z.exactOptional(z.number()) }),
-    ]),
-  });
-export const isCheckResultWithLocation = asTypeGuard<CheckResultWithLocation>(
-  checkResultWithLocationSchema,
-);
-
-export function parseMaintenances(value: unknown): Maintenance[] {
-  return Array.isArray(value) ? value.filter(isValidMaintenance) : [];
-}

@@ -23,7 +23,8 @@ import {
   withConfirmationNote,
   type ConfirmationNote,
 } from './confirmation-note';
-import { checkDomain } from './domain';
+import { checkDomain, MAX_RDAP_REDIRECTS } from './domain';
+import { MAX_HTTP_REDIRECTS } from './http';
 import { checkVpc } from './vpc';
 import { ROW_BYTES } from '../hub/sql';
 
@@ -166,6 +167,38 @@ function refusal(target: MonitorTarget, attempt: Attempt): string | undefined {
   const unmet = demands.find(([, asked, supported]) => asked && !supported);
   if (!unmet) return undefined;
   return `${attempt.via ? `${attempt.via}: ` : ''}${unmet[0]} is not supported by ${can.label}`;
+}
+
+export function probeHeadroom(target: MonitorTarget) {
+  const { chain, confirmers } = plan(target);
+  const extra = (attempt: Attempt): number => {
+    switch (attempt.adapter) {
+      case 'globalping':
+        return Infinity;
+      case 'proxy':
+        return 0;
+      case 'direct':
+      case 'vpc':
+        switch (target.method) {
+          case 'TCP_PING':
+          case 'DNS':
+            return 0;
+          case 'DOMAIN':
+            return MAX_RDAP_REDIRECTS;
+          default:
+            return MAX_HTTP_REDIRECTS;
+        }
+    }
+  };
+  return {
+    requests:
+      extra(chain[0]) +
+      [...chain.slice(1), ...confirmers].reduce(
+        (sum, attempt) => sum + CAPABILITIES[attempt.adapter].subrequests + extra(attempt),
+        0,
+      ),
+    connections: Math.max(1, confirmers.length),
+  };
 }
 
 /** What this monitor asks of a place that cannot honour it. Empty when every attempt can run. */

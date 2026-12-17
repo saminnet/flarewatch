@@ -1,9 +1,11 @@
+import { stepReminder } from './follow-up-lifecycle';
 import { FailureStreakState, stepFailureStreak } from './failure-streak';
 import { DurableObject } from 'cloudflare:workers';
 import { initialRunStatus } from '@flarewatch/shared/initial-run';
 import * as z from 'zod/mini';
 import {
   isMaintenanceActive,
+  isPublicMonitor,
   coversMonitor,
   DEFAULT_SSL_EXPIRY_THRESHOLD_DAYS,
   maintenanceExpiresAt,
@@ -39,6 +41,7 @@ import {
 import {
   Alerts,
   recoveryAlert,
+  reminderLifecycle,
   routesToWebhook,
   type Alert,
   type AlertOutcome,
@@ -47,6 +50,7 @@ import {
 import { applyPing, evaluateHeartbeat, withMisses, type PingKind } from './heartbeat';
 import { Incidents, type IncidentUpdate } from './incidents';
 import { migrate, parseHour, parseLatest } from './schema';
+import { MAX_EARLY_RECORDS, ReservationState, RunReservations } from './run-reservation';
 import { durableObjectSql, parseJson, ROW_BYTES, setMeta, type Sql, utf8Bytes } from './sql';
 
 /** How long History keeps closed incidents and ended maintenance windows. */
@@ -73,6 +77,22 @@ type MonitorRow = {
 
 /** One check run's samples: monitor id to [latency, location]. */
 type Samples = Record<string, [number, string]>;
+type RecordPage = Pick<PageConfig, 'subscribers' | 'visibility'>;
+type RecordReply = { updates: IncidentUpdate[]; alerts: Alert[] };
+type EarlyHandback = { token: string; released: number[] };
+
+function subscriberSettings(page: RecordPage, monitors: Monitor[]): string {
+  const value = JSON.stringify(
+    subscriberAlarmSchema.parse({
+      subscribers: page.subscribers,
+      visibility: page.visibility,
+      monitors: monitors,
+    }),
+  );
+  if (utf8Bytes(value) > ROW_BYTES)
+    throw new Error('Subscriber alarm settings exceed the hub row limit');
+  return value;
+}
 
 function readHeartbeat(row: MonitorRow | undefined): HeartbeatState | null {
   return row?.heartbeat ? parseHeartbeatState(parseJson(row.heartbeat)) : null;
@@ -97,6 +117,10 @@ export class MonitorHub extends DurableObject<Env> {
     this.subscribers = new Subscribers(this.sql);
   }
 
+  prepareReservationDowngrade(): void {
+    RunReservations.prepareDowngrade(this.sql);
+  }
+
   claimInitialCheck(nowMs: number): boolean {
     return this.sql.transaction(() => {
       const rows = this.sql.exec<{ key: string; value: string }>(
@@ -119,34 +143,57 @@ export class MonitorHub extends DurableObject<Env> {
     records: CheckRecord[],
     policy?: AlertPolicy,
     subscribers = false,
-    page?: Pick<PageConfig, 'subscribers' | 'visibility'>,
-  ): { updates: IncidentUpdate[]; alerts: Alert[] } {
+    page?: RecordPage,
+    early?: EarlyHandback,
+  ): RecordReply {
     return this.sql.transaction(() => {
-      const [last] = this.sql.exec<{ value: string; runs: number; latest: string }>(
-        "SELECT value, runs, latest FROM meta WHERE key = 'last_update'",
-      );
-      // A run that outlasted a later one would put older results over newer ones.
-      if (last && now < Number(last.value)) return { updates: [], alerts: [] };
-      if (page) {
-        const value = JSON.stringify(
-          subscriberAlarmSchema.parse({
-            subscribers: page.subscribers,
-            visibility: page.visibility,
-            monitors: records.map(({ monitor }) => monitor),
-          }),
-        );
-        if (new TextEncoder().encode(value).length > ROW_BYTES)
-          throw new Error('Subscriber alarm settings exceed the hub row limit');
-        const [stored] = this.sql.exec<{ value: string }>(
-          "SELECT value FROM meta WHERE key = 'subscriber_settings'",
-        );
-        if (stored?.value !== value) {
-          setMeta(this.sql, 'subscriber_settings', value);
-          if (page.subscribers && page.visibility !== 'private')
-            this.ctx.waitUntil(this.scheduleSubscriberAlarm(now));
-        }
+      const snapshot = new RunReservations(this.sql);
+      const { last } = snapshot;
+      const reservation = (early && snapshot.reservations.get(early.token)) ?? {
+        state: ReservationState.Absent,
+      };
+      snapshot.sweep(now);
+      if (reservation.state === ReservationState.Consumed) {
+        snapshot.save();
+        return { updates: [], alerts: [] };
       }
-      const run = (last?.runs ?? 0) + 1;
+      const own = reservation.state === ReservationState.Reserved ? reservation : undefined;
+      if (early) snapshot.write(early.token, reservation, { type: 'record', now });
+      const handback =
+        own?.batches.flatMap((batch) => (early?.released.includes(batch.id) ? [] : batch.alerts)) ??
+        [];
+      const currentHandback = (
+        open = this.incidents.open(handback.map((alert) => alert.monitorId)),
+      ) =>
+        handback.filter((alert) => {
+          const incident = open.get(alert.monitorId);
+          const current =
+            incident &&
+            incident.id === alert.incident &&
+            incident.reopenedAt === alert.reopenedAt &&
+            incident.upSince === null &&
+            (alert.kind !== 'down' || incident.alert.state === 'sending') &&
+            (alert.kind === 'error'
+              ? incident.alert.errorRun === alert.run
+              : incident.alert.run === alert.run);
+          if (!current) this.alerts.record([{ ...alert, delivered: false, deferred: true }]);
+          return current;
+        });
+      // A run that outlasted a later one would put older results over newer ones.
+      if (last && now < Number(last.value)) {
+        snapshot.save();
+        return {
+          updates: [],
+          alerts: handback.length ? currentHandback() : [],
+        };
+      }
+      const pendingCallbacks = snapshot.takeCallbacks(now, early?.token);
+      const newer = snapshot.newerMonitors(now, early?.token);
+      const applied = new Set(own?.batches.flatMap((batch) => batch.applied));
+      const skip = (id: string) => applied.has(id) || newer.has(id);
+      const monitors = records.map(({ monitor }) => monitor);
+      if (page) this.storeSubscriberSettings(subscriberSettings(page, monitors), page, now);
+      const run = own?.run ?? (last?.runs ?? 0) + 1;
       const rows = new Map(
         this.sql
           .exec<MonitorRow>(
@@ -183,11 +230,9 @@ export class MonitorHub extends DurableObject<Env> {
             loc: check.location.slice(0, 64),
             time: now,
           });
-          // Left from when this id was a heartbeat monitor; the view would show the job's status.
-          if (row?.heartbeat) {
-            this.sql.exec('UPDATE monitors SET heartbeat = NULL WHERE id = ?', monitor.id);
-          }
+          if (skip(monitor.id)) continue;
         } else {
+          if (skip(monitor.id)) continue;
           const stored = readHeartbeat(row);
           const evaluation = evaluateHeartbeat(
             record.monitor,
@@ -202,62 +247,8 @@ export class MonitorHub extends DurableObject<Env> {
           if (heartbeat !== row?.heartbeat) this.writeHeartbeat(monitor.id, heartbeat);
         }
 
-        if (!result) continue;
-        if (!row?.started_at) {
-          this.sql.exec(
-            `INSERT INTO monitors (id, started_at) VALUES (?, ?)
-             ON CONFLICT (id) DO UPDATE SET started_at = excluded.started_at`,
-            monitor.id,
-            now,
-          );
-        }
-        let warning = result.ok ? result.warning : undefined;
-        if (result.ok && monitor.method !== 'HEARTBEAT' && monitor.sslCheckEnabled && result.ssl) {
-          const ssl = result.ssl;
-          if (ssl.expiryDate <= now)
-            result = { ok: false, error: 'Certificate has expired', latency: result.latency };
-          else if (
-            ssl.daysUntilExpiry <=
-            (monitor.sslCheckDaysBeforeExpiry ?? DEFAULT_SSL_EXPIRY_THRESHOLD_DAYS)
-          ) {
-            warning = {
-              text: `Certificate expires on ${new Date(ssl.expiryDate * 1000).toISOString().slice(0, 10)} (${ssl.daysUntilExpiry} days remaining)`,
-              expiryDate: ssl.expiryDate,
-            };
-          }
-        }
-        const warningJson = warning ? JSON.stringify(warning) : null;
-        if (warningJson !== (row?.warning ?? null))
-          this.sql.exec('UPDATE monitors SET warning = ? WHERE id = ?', warningJson, monitor.id);
-        warnings.set(monitor.id, warning);
-        const streak = stepFailureStreak(
-          row && row.failure_count > 0
-            ? {
-                state: FailureStreakState.Counting,
-                count: row.failure_count,
-                first: row.first_failure_at ?? now,
-              }
-            : { state: FailureStreakState.Clear },
-          {
-            type: result.ok ? 'passed' : 'failed',
-            now,
-            heartbeat: monitor.method === 'HEARTBEAT',
-            hasOpenIncident: open.has(monitor.id),
-            threshold: monitor.method === 'HEARTBEAT' ? 1 : (monitor.downAfterChecks ?? 1),
-          },
-        );
-        if (streak.write) {
-          this.sql.exec(
-            'UPDATE monitors SET failure_count = ?, first_failure_at = ? WHERE id = ?',
-            streak.next.state === FailureStreakState.Counting ? streak.next.count : 0,
-            streak.next.state === FailureStreakState.Counting ? streak.next.first : null,
-            monitor.id,
-          );
-        }
-        if (!streak.apply) continue;
-        updates.push(
-          this.incidents.apply(monitor.id, result, open.get(monitor.id), now, streak.first),
-        );
+        const update = this.applyResult(monitor, result, row, open, now, warnings);
+        if (update) updates.push(update);
       }
 
       if (Object.keys(samples).length > 0) {
@@ -276,6 +267,7 @@ export class MonitorHub extends DurableObject<Env> {
         for (const { monitor } of records) {
           const warning = warnings.get(monitor.id);
           if (
+            skip(monitor.id) ||
             !warning ||
             !routesToWebhook(policy, monitor.id) ||
             policy.skipIds.includes(monitor.id) ||
@@ -326,7 +318,7 @@ export class MonitorHub extends DurableObject<Env> {
 
       // A run lists every configured monitor. One that left the config ends its
       // outage now, and its row goes once retention below has removed its incidents.
-      const configured = new Set(records.map(({ monitor }) => monitor.id));
+      const configured = new Set([...monitors.map(({ id }) => id), ...newer]);
       for (const [monitorId, incident] of open) {
         if (!configured.has(monitorId)) this.incidents.close(incident, now);
       }
@@ -342,11 +334,9 @@ export class MonitorHub extends DurableObject<Env> {
           this.sql.exec('DELETE FROM maintenances WHERE id = ?', maintenance.id);
         }
       }
-      this.sql.exec(
-        `INSERT INTO meta (key, value, runs, latest) VALUES ('last_update', ?, ?, ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value, runs = excluded.runs, latest = excluded.latest`,
+      snapshot.save(
+        Math.max(last?.runs ?? 0, run),
         String(now),
-        run,
         JSON.stringify(
           Object.fromEntries(
             records.flatMap(({ monitor }) => {
@@ -361,7 +351,9 @@ export class MonitorHub extends DurableObject<Env> {
             {
               now,
               runNumber: run,
-              monitors: records.map(({ monitor }) => monitor),
+              monitors,
+              skipDecisions: new Set([...applied, ...newer]),
+              skipRecoveries: newer,
               updates,
               openBefore: open,
               openNow: this.incidents.open(),
@@ -370,39 +362,258 @@ export class MonitorHub extends DurableObject<Env> {
             policy,
           )
         : [];
-      if (subscribers) {
-        const monitors = records.map(({ monitor }) => monitor);
-        const enqueue = (event: Alert) => {
-          if (this.subscribers.enqueue(event, monitors, now)) {
-            this.ctx.waitUntil(this.scheduleSubscriberAlarm(now));
-          }
-        };
-        for (const event of alerts) enqueue(event);
-        for (const update of updates) {
-          if (update.changeType !== 'up' || policy?.skipIds.includes(update.monitorId)) continue;
-          const closed = open.get(update.monitorId);
-          if (closed?.alert.subscriberNotified && closed.alert.state !== 'sent') {
-            enqueue(
-              recoveryAlert(
-                update.monitorId,
-                closed.id,
-                closed.reopenedAt,
-                run,
-                update.incidentStartTime,
-                closed.upSince ?? now,
-              ),
-            );
-          }
-        }
-      }
+      if (subscribers) this.enqueueAlerts(alerts, updates, open, monitors, now, run, policy);
       if (!policy) this.sql.exec('DELETE FROM pending_recoveries');
       // Only operator channels get a job's report, so it is added after the subscriber queue above.
       const operatorAlerts = alerts.map((alert) => {
         const reported = reports.get(alert.monitorId);
         return reported ? { ...alert, reported } : alert;
       });
-      return { updates, alerts: [...operatorAlerts, ...warningAlerts] };
+      return {
+        updates: [
+          ...pendingCallbacks,
+          ...(own?.batches.flatMap((batch) => batch.updates) ?? []),
+          ...updates,
+        ],
+        alerts: [...currentHandback(open), ...operatorAlerts, ...warningAlerts],
+      };
     });
+  }
+
+  recordEarly(
+    token: string,
+    id: number,
+    now: number,
+    records: CheckRecord[],
+    policy: AlertPolicy,
+    subscribers: boolean,
+    page: RecordPage,
+    monitors: Monitor[],
+  ): (RecordReply & { run: number }) | null {
+    return this.sql.transaction(() => {
+      const snapshot = new RunReservations(this.sql);
+      const { last } = snapshot;
+      const reservation = snapshot.reservations.get(token) ?? { state: ReservationState.Absent };
+      if (reservation.state === ReservationState.Consumed || (last && now < Number(last.value)))
+        return null;
+      const own = reservation.state === ReservationState.Reserved ? reservation : undefined;
+      if (
+        own &&
+        (own.now !== now ||
+          own.batches.length >= MAX_EARLY_RECORDS ||
+          own.batches.some((batch) => batch.id === id))
+      )
+        return null;
+      const settings = subscriberSettings(page, monitors);
+      const related = new Set(
+        monitors.flatMap(({ id, dependsOn }) => (dependsOn?.length ? [id, ...dependsOn] : [])),
+      );
+      const eligible = new Set(
+        monitors
+          .filter(
+            (monitor) =>
+              monitor.method !== 'HEARTBEAT' &&
+              !related.has(monitor.id) &&
+              !policy.skipIds.includes(monitor.id) &&
+              (routesToWebhook(policy, monitor.id) || (subscribers && isPublicMonitor(monitor))),
+          )
+          .map(({ id }) => id),
+      );
+      const excluded = snapshot.newerMonitors(now, token);
+      for (const batch of own?.batches ?? [])
+        for (const monitorId of batch.applied) excluded.add(monitorId);
+      const selected = new Map<string, { monitor: MonitorTarget; result: CheckResult }>();
+      for (const record of records) {
+        const { monitor } = record;
+        if (
+          monitor.method !== 'HEARTBEAT' &&
+          'check' in record &&
+          record.check?.result.ok === false &&
+          eligible.has(monitor.id) &&
+          !excluded.has(monitor.id)
+        ) {
+          selected.set(monitor.id, { monitor, result: record.check.result });
+        }
+      }
+      const applied = monitors.filter(({ id }) => selected.has(id)).map(({ id }) => id);
+      const run = own?.run ?? (last?.runs ?? 0) + 1;
+      const open = this.incidents.open(applied);
+      const canWaitForFinal = (id: string) => {
+        const incident = open.get(id);
+        const { monitor, result } = selected.get(id)!;
+        if (
+          !incident ||
+          incident.upSince !== null ||
+          incident.alert.state !== 'sent' ||
+          incident.alert.errorDue ||
+          result.ok ||
+          incident.incident.error[incident.incident.error.length - 1] !== result.error
+        )
+          return false;
+        return !stepReminder(reminderLifecycle(incident.alert, incident.reopenedAt), {
+          type: 'eligible',
+          run,
+          interval: monitor.reminderEveryChecks,
+          eligible: true,
+        }).claim;
+      };
+      if (applied.length > 0 && applied.every(canWaitForFinal)) return null;
+      snapshot.sweep(now);
+      const rows = new Map(
+        this.sql
+          .exec<MonitorRow>(
+            'SELECT id, started_at, heartbeat, failure_count, first_failure_at, warning FROM monitors WHERE id IN (SELECT value FROM json_each(?))',
+            JSON.stringify(applied),
+          )
+          .map((row) => [row.id, row]),
+      );
+      const updates: IncidentUpdate[] = [];
+      const warnings = new Map<string, ReturnType<typeof parseWarning>>();
+      for (const monitorId of applied) {
+        const { monitor, result } = selected.get(monitorId)!;
+        const update = this.applyResult(monitor, result, rows.get(monitorId), open, now, warnings);
+        if (update) updates.push(update);
+      }
+      const alerts = this.alerts.decide(
+        {
+          now,
+          runNumber: run,
+          monitors: applied.map((monitorId) => selected.get(monitorId)!.monitor),
+          updates,
+          openBefore: open,
+          openNow: this.incidents.open(applied),
+          activeMaintenances: this.maintenances().filter((maintenance) =>
+            isMaintenanceActive(maintenance, now * 1000),
+          ),
+          early: true,
+        },
+        policy,
+      );
+      if (subscribers && alerts.some((alert) => alert.kind === 'down')) {
+        this.storeSubscriberSettings(settings, page, now);
+        this.enqueueAlerts(alerts, updates, open, monitors, now, run, policy);
+      }
+      snapshot.write(token, reservation, {
+        type: 'recordEarly',
+        now,
+        run,
+        batch: { id, applied, alerts, updates },
+      });
+      snapshot.save(Math.max(last?.runs ?? 0, run));
+      return { run, updates, alerts };
+    });
+  }
+
+  private applyResult(
+    monitor: Monitor,
+    result: CheckResult | undefined,
+    row: MonitorRow | undefined,
+    open: ReturnType<Incidents['open']>,
+    now: number,
+    warnings: Map<string, ReturnType<typeof parseWarning>>,
+  ): IncidentUpdate | undefined {
+    if (!result) return undefined;
+    // Left from when this id was a heartbeat monitor; the view would show the job's status.
+    if (monitor.method !== 'HEARTBEAT' && row?.heartbeat) {
+      this.sql.exec('UPDATE monitors SET heartbeat = NULL WHERE id = ?', monitor.id);
+    }
+    if (!row?.started_at) {
+      this.sql.exec(
+        `INSERT INTO monitors (id, started_at) VALUES (?, ?)
+         ON CONFLICT (id) DO UPDATE SET started_at = excluded.started_at`,
+        monitor.id,
+        now,
+      );
+    }
+    let warning = result.ok ? result.warning : undefined;
+    if (result.ok && monitor.method !== 'HEARTBEAT' && monitor.sslCheckEnabled && result.ssl) {
+      const ssl = result.ssl;
+      if (ssl.expiryDate <= now)
+        result = { ok: false, error: 'Certificate has expired', latency: result.latency };
+      else if (
+        ssl.daysUntilExpiry <=
+        (monitor.sslCheckDaysBeforeExpiry ?? DEFAULT_SSL_EXPIRY_THRESHOLD_DAYS)
+      ) {
+        warning = {
+          text: `Certificate expires on ${new Date(ssl.expiryDate * 1000).toISOString().slice(0, 10)} (${ssl.daysUntilExpiry} days remaining)`,
+          expiryDate: ssl.expiryDate,
+        };
+      }
+    }
+    const warningJson = warning ? JSON.stringify(warning) : null;
+    if (warningJson !== (row?.warning ?? null))
+      this.sql.exec('UPDATE monitors SET warning = ? WHERE id = ?', warningJson, monitor.id);
+    warnings.set(monitor.id, warning);
+    const streak = stepFailureStreak(
+      row && row.failure_count > 0
+        ? {
+            state: FailureStreakState.Counting,
+            count: row.failure_count,
+            first: row.first_failure_at ?? now,
+          }
+        : { state: FailureStreakState.Clear },
+      {
+        type: result.ok ? 'passed' : 'failed',
+        now,
+        heartbeat: monitor.method === 'HEARTBEAT',
+        hasOpenIncident: open.has(monitor.id),
+        threshold: monitor.method === 'HEARTBEAT' ? 1 : (monitor.downAfterChecks ?? 1),
+      },
+    );
+    if (streak.write) {
+      this.sql.exec(
+        'UPDATE monitors SET failure_count = ?, first_failure_at = ? WHERE id = ?',
+        streak.next.state === FailureStreakState.Counting ? streak.next.count : 0,
+        streak.next.state === FailureStreakState.Counting ? streak.next.first : null,
+        monitor.id,
+      );
+    }
+    return streak.apply
+      ? this.incidents.apply(monitor.id, result, open.get(monitor.id), now, streak.first)
+      : undefined;
+  }
+
+  private storeSubscriberSettings(value: string, page: RecordPage, now: number): void {
+    const [stored] = this.sql.exec<{ value: string }>(
+      "SELECT value FROM meta WHERE key = 'subscriber_settings'",
+    );
+    if (stored?.value === value) return;
+    setMeta(this.sql, 'subscriber_settings', value);
+    if (page.subscribers && page.visibility !== 'private')
+      this.ctx.waitUntil(this.scheduleSubscriberAlarm(now));
+  }
+
+  private enqueueAlerts(
+    alerts: Alert[],
+    updates: IncidentUpdate[],
+    open: ReturnType<Incidents['open']>,
+    monitors: Monitor[],
+    now: number,
+    run: number,
+    policy?: AlertPolicy,
+  ): void {
+    const enqueue = (event: Alert) => {
+      if (this.subscribers.enqueue(event, monitors, now)) {
+        this.ctx.waitUntil(this.scheduleSubscriberAlarm(now));
+      }
+    };
+    for (const event of alerts) enqueue(event);
+    for (const update of updates) {
+      if (update.changeType !== 'up' || policy?.skipIds.includes(update.monitorId)) continue;
+      const closed = open.get(update.monitorId);
+      if (closed?.alert.subscriberNotified && closed.alert.state !== 'sent') {
+        enqueue(
+          recoveryAlert(
+            update.monitorId,
+            closed.id,
+            closed.reopenedAt,
+            run,
+            update.incidentStartTime,
+            closed.upSince ?? now,
+          ),
+        );
+      }
+    }
   }
 
   subscribe(email: string, now: number, maxSubscribers = defaultMaxSubscribers()): boolean {

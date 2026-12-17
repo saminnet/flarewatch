@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 import type { HeartbeatState, StatusView } from '@flarewatch/shared';
-import { deriveHeartbeat, mergeHeartbeatRuns, runLatenessSec } from '@/lib/heartbeat';
+import { deriveHeartbeat, mergeHeartbeatRuns } from '@/lib/heartbeat';
 
 const PERIOD = 3600;
 const GRACE = 300;
@@ -60,7 +60,7 @@ describe('deriveHeartbeat', () => {
   it('merges cron-detected misses with the ping runs, oldest first, capped at 90', () => {
     const runs = [
       { at: RUN_AT - 2 * PERIOD, outcome: 'ok' as const },
-      { at: RUN_AT, outcome: 'ok' as const },
+      { at: RUN_AT, outcome: 'late' as const, lateSec: 120 },
     ];
     const view = deriveHeartbeat(
       heartbeatMonitor,
@@ -70,7 +70,7 @@ describe('deriveHeartbeat', () => {
     expect(view?.runs).toEqual([
       { at: RUN_AT - 2 * PERIOD, outcome: 'ok' },
       { at: RUN_AT - PERIOD, outcome: 'miss' },
-      { at: RUN_AT, outcome: 'ok' },
+      { at: RUN_AT, outcome: 'late', lateSec: 120 },
     ]);
     expect(
       mergeHeartbeatRuns(
@@ -220,33 +220,5 @@ describe('deriveHeartbeat', () => {
       lastRunSec: RUN_AT,
       lastResult: 'fail',
     });
-  });
-});
-
-describe('runLatenessSec', () => {
-  const period = 3600;
-  const grace = 300;
-
-  it('measures lateness past period plus grace, skipping miss and fail entries', () => {
-    const runs = [
-      { at: RUN_AT, outcome: 'ok' as const },
-      { at: RUN_AT + period, outcome: 'miss' as const },
-      { at: RUN_AT + period + 1800, outcome: 'late' as const },
-    ];
-
-    // [ok, miss, late]: the recovery is 30m late by the old period-only
-    // measure, but the checker calls it late only past grace, so 25m.
-    expect(runLatenessSec(runs, 2, period, grace)).toBe(1500);
-  });
-
-  it('reports zero inside grace, on time, first, or without a period', () => {
-    const runs = [
-      { at: RUN_AT, outcome: 'ok' as const },
-      { at: RUN_AT + period + 100, outcome: 'late' as const },
-    ];
-
-    expect(runLatenessSec(runs, 1, period, grace)).toBe(0);
-    expect(runLatenessSec([{ at: RUN_AT, outcome: 'late' }], 0, period, grace)).toBe(0);
-    expect(runLatenessSec(runs, 1, undefined, grace)).toBe(0);
   });
 });

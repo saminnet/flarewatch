@@ -129,7 +129,12 @@ const heartbeatState = {
     runs: [
       okRun(reportSuccess - 2 * HOUR_SECONDS),
       okRun(reportSuccess - HOUR_SECONDS),
-      { at: reportSuccess, outcome: 'late' as const, startedAt: reportSuccess - 190 },
+      {
+        at: reportSuccess,
+        outcome: 'late' as const,
+        startedAt: reportSuccess - 190,
+        lateSec: 7 * MINUTE_SECONDS,
+      },
     ],
   },
   demo_weekly_prune: { status: 'pending' },

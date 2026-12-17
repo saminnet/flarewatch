@@ -132,7 +132,7 @@ describe('ping routes', () => {
     seed('success', NOW - 4000);
     await ping(`/ping/${heartbeat.id}/${await token()}`);
 
-    expect(lastRun()).toEqual({ at: NOW, outcome: 'late' });
+    expect(lastRun()).toEqual({ at: NOW, outcome: 'late', lateSec: 340 });
   });
 
   it('replaces a retry within 30 s, appends after a period', async () => {

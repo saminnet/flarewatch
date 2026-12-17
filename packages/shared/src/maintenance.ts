@@ -360,3 +360,26 @@ export function isNormalizedMaintenance(value: unknown): boolean {
     WINDOW_FIELDS.every((field) => sameValue(value[field], result.value[field], field))
   );
 }
+
+/** The record to store: its id and times plus the window as normalizeMaintenance returns it. */
+export function toStoredMaintenance(value: unknown, { capped = true } = {}): Maintenance | null {
+  if (!isJsonObject(value) || !isNonEmptyString(value.id)) return null;
+  const { createdAt, updatedAt } = value;
+  if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return null;
+  if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) return null;
+  const result = normalizeMaintenance(value, { capped });
+  if ('error' in result) return null;
+  return { ...result.value, id: value.id, createdAt, updatedAt };
+}
+
+/**
+ * A stored window, already normalized: one that is not would reach the schedule maths raw. Size
+ * caps are not checked, so a window stored before them still loads.
+ */
+export function isValidMaintenance(value: unknown): value is Maintenance {
+  return toStoredMaintenance(value, { capped: false }) !== null && isNormalizedMaintenance(value);
+}
+
+export function parseMaintenances(value: unknown): Maintenance[] {
+  return Array.isArray(value) ? value.filter(isValidMaintenance) : [];
+}

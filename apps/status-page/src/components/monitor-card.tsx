@@ -188,11 +188,7 @@ function HeartbeatBody({
         )}
       </div>
 
-      <RunStrip
-        heartbeat={heartbeat}
-        periodSeconds={monitor.periodSeconds}
-        graceSeconds={monitor.graceSeconds}
-      />
+      <RunStrip heartbeat={heartbeat} />
 
       {rows.length > 0 ? (
         <dl className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1.5 text-xs">

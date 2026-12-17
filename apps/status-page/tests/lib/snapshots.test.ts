@@ -2,6 +2,7 @@ import { memoryKv } from '../helpers/kv';
 import { createServerEntry } from '@tanstack/react-start/server';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { HubView } from '@flarewatch/shared';
+import { stepRefresh, type RefreshState } from '@/lib/hooks/auto-refresh';
 import { readVisitorSnapshot } from '@/lib/hub-cache';
 import { stubMonitorWorker } from '../helpers/bindings';
 import { forgetViewAroundEachTest } from '../helpers/snapshots';
@@ -140,6 +141,69 @@ beforeEach(() => {
 });
 
 describe('location cache', () => {
+  it.each([
+    { prime: false, publishedAt: 61, visibleAt: 76 },
+    { prime: true, publishedAt: 61, visibleAt: 76 },
+    { prime: true, publishedAt: 91, visibleAt: 106 },
+  ])(
+    'shows a run published at $publishedAt at second $visibleAt (prime: $prime)',
+    async ({ prime, publishedAt, visibleAt }) => {
+      vi.stubGlobal('caches', { default: memoryCache() });
+      const start = NOW / 1000;
+      stubMonitorWorker(async () =>
+        Response.json(hubView(Date.now() >= NOW + publishedAt * 1000 ? start + 60 : start)),
+      );
+      const tab = await isolate();
+      let lastUpdate = (await tab.readVisitorSnapshot()).state!.lastUpdate;
+      let refresh: RefreshState = { status: 'waiting', currentTime: start };
+      let seenAt: number | undefined;
+      for (let second = 0; second <= 106; second++) {
+        vi.setSystemTime(NOW + second * 1000);
+        if (prime && second === 60) {
+          expect((await (await isolate()).readVisitorSnapshot()).state?.lastUpdate).toBe(start);
+        }
+        const step = stepRefresh(refresh, {
+          type: 'tick',
+          time: start + second,
+          visible: true,
+          lastUpdate,
+        });
+        refresh = step.state;
+        if (!step.invalidate) continue;
+        lastUpdate = (await tab.readVisitorSnapshot()).state!.lastUpdate;
+        if (lastUpdate === start + 60) {
+          seenAt = second;
+          break;
+        }
+      }
+      expect(seenAt).toBe(visibleAt);
+    },
+  );
+
+  it('shares the deadline between isolates without expiring a stalled view on every read', async () => {
+    vi.stubGlobal('caches', { default: memoryCache() });
+    const start = NOW / 1000;
+    let update = start;
+    stubMonitorWorker(async () => Response.json(hubView(update)));
+    vi.setSystemTime(NOW + 60_000);
+    const prime = await isolate();
+    expect((await prime.readVisitorSnapshot()).state?.lastUpdate).toBe(start);
+    update = start + 60;
+    vi.setSystemTime(NOW + 74_999);
+    const tab = await isolate();
+    expect((await tab.readVisitorSnapshot()).state?.lastUpdate).toBe(start);
+    vi.setSystemTime(NOW + 75_000);
+    expect((await tab.readVisitorSnapshot()).state?.lastUpdate).toBe(start + 60);
+
+    vi.setSystemTime(NOW + 136_000);
+    expect((await tab.readVisitorSnapshot()).state?.lastUpdate).toBe(start + 60);
+    update = start + 120;
+    vi.setSystemTime(NOW + 155_999);
+    expect((await (await isolate()).readVisitorSnapshot()).state?.lastUpdate).toBe(start + 60);
+    vi.setSystemTime(NOW + 156_000);
+    expect((await tab.readVisitorSnapshot()).state?.lastUpdate).toBe(start + 120);
+  });
+
   it('waits for older location writes before deleting after an edit', async () => {
     const cache = memoryCache();
     vi.stubGlobal('caches', { default: cache });

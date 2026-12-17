@@ -104,4 +104,11 @@ describe('lifecycle columns', () => {
   it('are written only by the files that run their step functions', () => {
     expect(lifecycleWriters()).toEqual(WRITERS);
   });
+
+  it('keeps early meta keys in the reservation lifecycle owner', () => {
+    const owners = readdirSync(SOURCE, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.ts'))
+      .filter((file) => /['"\x60]early:/.test(readFileSync(join(SOURCE, file), 'utf8')));
+    expect(owners).toEqual(['hub/run-reservation.ts']);
+  });
 });

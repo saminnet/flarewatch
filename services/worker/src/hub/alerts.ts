@@ -136,6 +136,9 @@ export interface AlertRun {
   /** Open incidents after. */
   openNow: Map<string, OpenIncident>;
   activeMaintenances: Maintenance[];
+  early?: boolean;
+  skipDecisions?: ReadonlySet<string>;
+  skipRecoveries?: ReadonlySet<string>;
 }
 
 /** Decides each kind of alert, claims it, and records how its delivery went. */
@@ -157,7 +160,7 @@ export class Alerts {
     const alerts: Alert[] = [];
 
     for (const monitor of monitors) {
-      if (policy.skipIds.includes(monitor.id)) continue;
+      if (run.skipDecisions?.has(monitor.id) || policy.skipIds.includes(monitor.id)) continue;
       const change = changes.get(monitor.id);
       if (change?.changeType === 'up') {
         // Closes an alert that went out, whatever blocks or maintenance say now.
@@ -283,6 +286,7 @@ export class Alerts {
       }
     }
     const order = new Map(monitors.map(({ id }, index) => [id, index]));
+    if (run.early) return alerts;
     return [...alerts, ...this.claimRecoveries(run, policy)].sort(
       (a, b) => order.get(a.monitorId)! - order.get(b.monitorId)!,
     );
@@ -313,7 +317,10 @@ export class Alerts {
    * Claims the queued recoveries no live run holds. A recovery is dropped once
    * its monitor is down again, leaves the config or stops alerting.
    */
-  private claimRecoveries({ now, runNumber, monitors, openNow }: AlertRun, policy: AlertPolicy) {
+  private claimRecoveries(
+    { now, runNumber, monitors, openNow, skipRecoveries }: AlertRun,
+    policy: AlertPolicy,
+  ) {
     const alerting = new Set(
       monitors.filter(({ id }) => !policy.skipIds.includes(id)).map(({ id }) => id),
     );
@@ -321,6 +328,7 @@ export class Alerts {
     for (const row of this.sql.exec<PendingRecoveryRow>(
       'SELECT * FROM pending_recoveries ORDER BY at',
     )) {
+      if (skipRecoveries?.has(row.monitor_id)) continue;
       const transition = stepRecovery(
         readRecovery(row),
         !alerting.has(row.monitor_id) || openNow.has(row.monitor_id)

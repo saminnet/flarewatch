@@ -77,6 +77,9 @@ export async function checkExternalProxy(
   // A proxy can echo the token it was sent, and its location and errors are public.
   const token = env?.FLAREWATCH_PROXY_TOKEN;
   const redact = (text: string) => (token ? text.replaceAll(token, '<proxy token>') : text);
+  const started = performance.now();
+  let targetLatencyMs: number | undefined;
+  let outcome = 'proxy-failure';
   try {
     const timeout = target.timeout ?? DEFAULT_HTTP_TIMEOUT;
     const response = await fetcher(url, {
@@ -114,9 +117,17 @@ export async function checkExternalProxy(
       );
     }
 
+    targetLatencyMs = data.result.latency;
+    outcome = data.result.ok ? 'target-ok' : 'target-failure';
     if (!data.result.ok) data.result.error = redact(data.result.error);
     return { location: redact(data.location), result: data.result };
   } catch (error) {
     return unreachable(failure(`Proxy error: ${redact(getErrorMessage(error))}`));
+  } finally {
+    log.info('Proxy call timing', {
+      proxyCallMs: performance.now() - started,
+      ...(targetLatencyMs !== undefined && { targetLatencyMs }),
+      outcome,
+    });
   }
 }
