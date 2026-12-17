@@ -38,13 +38,23 @@ webhook: [
 
 Here Slack gets everything and ntfy gets only `db` and `backup`. An empty list sends a channel nothing. The config check rejects an ID that isn't one of your monitors. A monitor that no channel takes doesn't alert at all. `skipNotificationIds` wins over `monitors`: a skipped monitor sends nothing, even to a channel that lists it.
 
+## When alerts go out
+
+On a scheduled run, FlareWatch can save an eligible failure and start its alert before unrelated checks finish. For example, a failed API health check can alert while a slow DNS check is still running. The check must have finished, including any fallback and confirmation. Routing, maintenance, `downAfterChecks` and grace periods still apply.
+
+Monitors with `dependsOn` and the monitors they depend on wait for the full run. Heartbeats, recoveries and expiry warnings also wait for the full run. The first run triggered by the status page and runs with `notification.summaryAfter` set do not send early.
+
+An early batch needs spare [subrequests](monitors.md#confirm-from-a-second-place) for the hub write and all its operator routes. FlareWatch protects room for the remaining probes and final alerts, and limits early writes to two batches per run. It holds a batch for final delivery if it cannot release it to every route together. A running check that can still use Globalping also blocks early delivery until it finishes.
+
+Up to four operator destinations can send at once per run, fewer while probes need connections. Sends to the same destination run one at a time. Webhooks share a destination when their normalized origin and path match, even if their query strings differ. Email addresses match without regard to case. Within an early batch, alerts follow monitor config order. At each destination, early batches follow the order the hub saved them, ahead of alerts from the final write. There is no shared delivery order across destinations or runs. A triggered run that is short on requests sends in channel config order, skipping sends that no longer fit its deadline.
+
 ## Summary alerts
 
-Set `notification.summaryAfter` to an integer from 2 to 50 to combine a busy run's alerts. Leave it out to keep one message per alert, as long as the check run can afford one request for each.
+Set `notification.summaryAfter` to an integer from 2 to 50 to combine a busy run's alerts. FlareWatch waits for all checks to finish, then counts alerts after routing them to each webhook or email channel. At or above the threshold, that channel gets one message listing its alerts. Below the threshold, it gets individual messages if the run has room. With or without `summaryAfter`, the final delivery can group overflow alerts into one summary for a channel if a request is still available.
 
-FlareWatch counts alerts after routing to each webhook. At or above the threshold, that webhook gets one message listing its alerts, grouped as down, recovered, still down, reminders and expiry warnings. A webhook below the threshold keeps individual messages. When the run can't afford them all, the ones that don't fit go out as one summary, with or without `summaryAfter`. Summaries use each template's existing message or reason text, with no new payload fields. The title names FlareWatch and the alert count. The target field is empty and the duration is zero.
+Summaries group down, recovered, still down, reminders and expiry warnings. Webhook summaries use the template's existing message or reason text, with no new payload fields. The title names FlareWatch and the alert count. The target field is empty and the duration is zero.
 
-If a webhook accepts a summary, every listed alert counts as delivered. A refused summary keeps the existing rules for each alert: down alerts and expiry warnings retry, and recoveries, error changes and reminders do not. A summary costs one subrequest per webhook. A channel can refuse a summary that is over its message limit, as it can an individual alert.
+A summary costs one subrequest per channel. If the channel accepts it, every listed alert counts as delivered. If it refuses the summary, for example because it is over the channel's message limit, the [usual retry rules](#retries-and-deferred-alerts) apply to each alert.
 
 ## Dependencies
 
@@ -67,7 +77,11 @@ Dependencies can have their own dependencies, and heartbeats can use `dependsOn`
 
 A monitor that fails again within 15 minutes of recovering reopens the same outage, so a flapping target doesn't fill History. It sends a new down alert once it has been down for the whole grace period again. A reopened outage ends only after the monitor has stayed up for 15 minutes. Its recovery alert goes out then, and the outage counts as ending when the monitor came back up.
 
-If no channel accepts a down alert, FlareWatch tries it again on each check run, up to 10 times. After that it stops alerting about that outage. A check run can make a fixed number of requests, and the checks use most of them. When more down alerts are due than the run can send, the rest go out on the following runs, in config order. Waiting doesn't count as a try. Recovery alerts, error changes and [reminders](monitors.md#reminders) are sent once, without retries. A refused expiry warning is tried again after 60 check runs, about an hour, for as long as the certificate or domain stays inside its window. A recovery that a run has no requests left for waits for a later run. So does the recovery of an outage that ends while its down alert is still going out. A waiting recovery is dropped if the monitor goes down again first, stops alerting, or every channel is removed. An outage sends at most 5 error changes, and 5 more each time it reopens. An error change that no channel accepts doesn't count toward the 5.
+## Retries and deferred alerts
+
+If no channel accepts a down alert, FlareWatch tries again on later runs while the outage is still eligible. It stops after 10 failed attempts. A run that cannot attempt the alert within its request limit or deadline does not count as a try. A refused expiry warning waits 60 check runs, about an hour, before another attempt, and only retries while the certificate or domain stays inside its window.
+
+Recoveries, error changes and [reminders](monitors.md#reminders) do not retry after an attempt. A recovery or error change that the run could not attempt can wait for a later run. So can the recovery of an outage that ends while its down alert is still going out. FlareWatch drops a waiting recovery if the monitor goes down again first, stops alerting, or loses all its channels. An outage sends at most 5 error changes, and 5 more each time it reopens. An error change that no channel accepts doesn't count toward the 5.
 
 Acknowledging an open incident stops its reminders. Its recovery alert names the responder, using the signed-in provider's name or `operator` for a password sign-in. Every notification template includes this name.
 
