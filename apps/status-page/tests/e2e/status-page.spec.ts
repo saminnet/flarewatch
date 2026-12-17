@@ -563,7 +563,7 @@ test('the server sends link-preview tags on every page', async ({ request }) => 
   }
 });
 
-test('the browser bundle carries no monitor or access config', () => {
+test('the browser bundle carries no monitor or access config or config schemas', () => {
   test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), 'reads the local e2e build');
   const assets = path.join(process.cwd(), '.wrangler/e2e/public/build/client/assets');
   const scripts = readdirSync(assets).filter((file) => file.endsWith('.js'));
@@ -579,6 +579,10 @@ test('the browser bundle carries no monitor or access config', () => {
     'operator@e2e.test',
     'partner@e2e.test',
     'flarewatch-e2e',
+    // Error messages that only the config schemas hold.
+    'HEARTBEAT id must match',
+    'HEARTBEAT must not define checkProxy',
+    'dnsExpected must list at least one value',
   ];
   for (const file of scripts) {
     const js = readFileSync(path.join(assets, file), 'utf8');

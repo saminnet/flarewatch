@@ -1,7 +1,8 @@
 // Pins the accepted and rejected shapes inherited from the pre-Zod guards; webhook payload,
 // monitor method and status page field validation are intentionally stricter.
 import { describe, expect, it } from 'vite-plus/test';
-import { configIssues, isValidMaintenance, parseMaintenances } from '../src/config';
+import { configIssues } from '../src/config';
+import { isValidMaintenance, parseMaintenances } from '../src/maintenance';
 
 const monitor = { id: 'm1', name: 'M1', method: 'GET', target: 'https://example.com' };
 
