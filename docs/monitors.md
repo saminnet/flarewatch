@@ -46,7 +46,7 @@ The monitor name links to its target on the status page, without the query strin
 
 ## Check intervals
 
-Set `checkEveryMinutes` on a check monitor to an integer from 1 to 1440. The default is 1. The minute cron spreads checks across slots using a stable hash of each monitor's ID. A skipped monitor records no result and keeps its status and incidents. Heartbeats refuse this setting.
+Set `checkEveryMinutes` on a check monitor to an integer from 1 to 1440. One minute is the fastest supported interval and the default for checks other than domain expiry. The minute cron spreads checks across slots using a stable hash of each monitor's ID. A skipped monitor records no result and keeps its status and incidents. Heartbeats refuse this setting.
 
 `reminderEveryChecks` still counts minute check runs, including runs that skip the monitor.
 
@@ -204,7 +204,7 @@ Releases change `wrangler.toml` too. When a release touches the file, GitHub can
 
 For certificate expiry, set `sslCheckEnabled: true` and `sslCheckDaysBeforeExpiry: 14`. This needs Globalping or a proxy, because the Worker can't see the certificate. `sslCheckDaysBeforeExpiry` must be a whole number from 0 to 3650.
 
-A valid certificate inside this window marks the monitor as degraded, with its expiry date. FlareWatch sends one warning per monitor and expiry date. When no webhook accepts it, FlareWatch tries again after 60 check runs, about an hour. A covering maintenance window pauses the alert. Renewal clears the warning, and the renewed certificate sends its own warning when it enters the window. Warnings open no incident and do not affect uptime. An expired or invalid certificate still fails the check.
+A valid certificate inside this window marks the monitor as degraded, with its expiry date. FlareWatch sends one warning per monitor and expiry date. When no alert channel accepts it, FlareWatch tries again after 60 check runs, about an hour. A covering maintenance window pauses the alert. Renewal clears the warning, and the renewed certificate sends its own warning when it enters the window. Warnings open no incident and do not affect uptime. An expired or invalid certificate still fails the check.
 
 FlareWatch sends a threshold of zero to flarewatch-proxy. flarewatch-proxy fails a valid certificate in its last 24 hours because it counts whole days. Globalping uses the exact expiry time.
 
@@ -224,6 +224,8 @@ Not every place can run every check:
 A monitor that asks a place for something it can't do fails on every check, with an error that names the setting, such as `sslCheckEnabled is not supported by a direct check`. This counts the fallback too: `sslCheckEnabled` with `checkProxyFallback: true` fails, because the fallback runs from the Worker. The unit tests run the same rules on your config, so the deploy stops before such a monitor goes live.
 
 `responseHeaderEquals` and `responseJsonPath` need flarewatch-proxy 2.0.0 or later. The unit tests can't see which version you run. An older proxy fails these checks with `Proxy is too old for header and JSON checks: update to flarewatch-proxy 2.0.0`. With `checkProxyFallback: true`, the Worker then runs the check itself.
+
+For an external proxy check, the response time on the status page comes from the proxy's probe of the target. In the monitor Worker's `Proxy call timing` log, `targetLatencyMs` is that reported latency. `proxyCallMs` measures the Worker calling the proxy, including the proxy's work and the time to read its reply. A slow proxy call does not necessarily mean a slow target.
 
 ### Confirm from a second place
 
@@ -245,6 +247,6 @@ A monitor that asks a place for something it can't do fails on every check, with
 
 You can also set `confirmVia` to one string, as before. Each place must be different from `checkProxy` and from the other confirmers. A place that cannot be reached does not vote. The table above applies to every confirmer. A proxy older than 2.0.0 cannot confirm a failed header or JSON check.
 
-The free plan allows a check run 50 subrequests. An HTTP, TCP or DNS check reserves one, a DOMAIN check two, and a Globalping check two plus one per extra poll. The hub and each alert channel need their own. When the checks due in a minute need more than that, the ones that don't fit skip that minute, as a monitor outside its slot does: no result, and its status and incidents stay as they are. The run logs which ones it skipped. Its starting point moves each minute, so the same checks don't miss every time. CI fails a config whose checks due every minute need more on their own, counting the webhooks and email channels in the config but not the ones in `FLAREWATCH_WEBHOOKS` or `FLAREWATCH_ALERT_EMAILS`. A confirmation, a `checkProxyFallback` check or an extra Globalping poll runs only while the run has some to spare. FlareWatch holds back up to one request per alert channel (capped so secret channels cannot starve scheduled checks). When the run can't send every alert on its own, each channel gets the ones that don't fit as one summary, in the same run. A summary uses one request per channel.
+The free plan allows a check run 50 subrequests. An HTTP, TCP or DNS check reserves one, a DOMAIN check two, and a Globalping check two plus one per extra poll. The hub and each alert channel need their own. When the checks due in a minute need more than that, the ones that don't fit skip that minute, as a monitor outside its slot does: no result, and its status and incidents stay as they are. The run logs which ones it skipped. Its starting point moves each minute, so the same checks don't miss every time. CI fails a config whose checks due every minute need more on their own, counting the webhooks and email channels in the config but not the ones in `FLAREWATCH_WEBHOOKS` or `FLAREWATCH_ALERT_EMAILS`. A confirmation, a `checkProxyFallback` check or an extra Globalping poll runs only while the run has some to spare. FlareWatch holds back up to one request per alert channel (capped so secret channels cannot starve scheduled checks). See [when alerts go out](alerts.md#when-alerts-go-out) for early delivery and [summary alerts](alerts.md#summary-alerts) for what happens when requests run low.
 
 A site in the same Cloudflare zone as the monitor Worker also needs a proxy. Cloudflare sends a Worker's requests for its own zone straight to the origin, so a direct check gets a 503 even when the site is up.

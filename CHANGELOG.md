@@ -2,6 +2,14 @@
 
 All notable changes to FlareWatch will be documented in this file.
 
+## Unreleased
+
+### Changed
+
+- Scheduled checks can [send an alert](docs/alerts.md#when-alerts-go-out) before unrelated checks finish. Up to four destinations can receive alerts at once. The check interval stays the same. During outages, early alerts can add hub requests, reads and writes.
+- Public status pages now let cached results expire when the next refresh window opens. This can add a hub read near a refresh. [Worker logs](docs/deploy.md#timing-in-worker-logs) show how long checks, alert delivery and status reads take.
+- The hub upgrades early alert storage automatically. Before you roll back, read the [downgrade instructions](docs/deploy.md#rolling-back-early-alert-storage). Version 3.7.0 cannot read pending early alerts.
+
 ## 3.7.0 - 2026-11-28
 
 ### Added

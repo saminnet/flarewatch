@@ -27,7 +27,7 @@ interface CloudflareFetchOptions extends FetchOptions {
   };
 }
 
-const MAX_REDIRECTS = 20;
+export const MAX_HTTP_REDIRECTS = 20;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const BODY_HEADERS = ['content-encoding', 'content-language', 'content-location', 'content-type'];
 const CREDENTIAL_HEADERS = ['authorization', 'cookie', 'proxy-authorization'];
@@ -116,7 +116,7 @@ export class HttpChecker implements MonitorChecker {
       const location = response.headers.get('location');
       if (!REDIRECTS.has(response.status) || location === null) return response;
       await response.body?.cancel();
-      if (hops === MAX_REDIRECTS) return 'Too many redirects';
+      if (hops === MAX_HTTP_REDIRECTS) return 'Too many redirects';
       const next = new URL(location, url);
       if (next.protocol !== 'http:' && next.protocol !== 'https:') {
         return `Redirect to a ${next.protocol} URL`;
