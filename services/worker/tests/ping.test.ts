@@ -293,8 +293,41 @@ describe('ping routes', () => {
     expect(signal()).toEqual({
       lastFail: NOW,
       message: 'exit 3',
+      exitCode: 3,
       runs: [{ at: NOW, outcome: 'fail' }],
     });
+  });
+
+  it('does not record an exitCode when /fail body reads exit 3', async () => {
+    const response = await ping(`/ping/${heartbeat.id}/${await token()}/fail`, {
+      method: 'POST',
+      body: 'exit 3',
+    });
+
+    expect(response.status).toBe(200);
+    expect(signal()).toEqual({
+      lastFail: NOW,
+      message: 'exit 3',
+      runs: [{ at: NOW, outcome: 'fail' }],
+    });
+    expect(signal()).not.toHaveProperty('exitCode');
+  });
+
+  it('clears exitCode on /fail and on success', async () => {
+    const tok = await token();
+    await ping(`/ping/${heartbeat.id}/${tok}/42`);
+    expect(signal().exitCode).toBe(42);
+
+    await ping(`/ping/${heartbeat.id}/${tok}/fail`, { method: 'POST', body: 'disk full' });
+    expect(signal()).not.toHaveProperty('exitCode');
+    expect(signal().message).toBe('disk full');
+
+    await ping(`/ping/${heartbeat.id}/${tok}/7`);
+    expect(signal().exitCode).toBe(7);
+
+    await ping(`/ping/${heartbeat.id}/${tok}`);
+    expect(signal()).not.toHaveProperty('exitCode');
+    expect(signal()).not.toHaveProperty('message');
   });
 
   it('returns 404 for paths outside the route matrix', async () => {

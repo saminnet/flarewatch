@@ -509,6 +509,7 @@ const webhookShape = {
   payload: z.optional(z.json()),
   timeout: z.optional(webhookTimeout),
   monitors: z.optional(z.array(z.string(), { error: 'monitors must be a list of monitor ids' })),
+  includeFailureMessage: optionalBoolean('includeFailureMessage'),
 };
 
 // Strict: a misspelt `monitors` would otherwise vanish and route every monitor to the webhook.
@@ -526,6 +527,7 @@ const emailAlertShape = {
   from: plainEmailAddress,
   to: plainEmailAddress,
   monitors: z.optional(z.array(z.string(), { error: 'monitors must be a list of monitor ids' })),
+  includeFailureMessage: optionalBoolean('includeFailureMessage'),
 };
 
 const emailAlertSchema: z.ZodMiniType<SchemaOutput<EmailAlert>> = z.strictObject(emailAlertShape);
@@ -640,6 +642,7 @@ const heartbeatSignalShape = {
   lastFail: z.exactOptional(z.number()),
   lastStart: z.exactOptional(z.number()),
   message: z.exactOptional(z.string()),
+  exitCode: z.exactOptional(intInRange('exitCode', 1, 255)),
   runs: z.exactOptional(z.array(heartbeatRunSchema)),
 };
 
@@ -800,6 +803,9 @@ export function parseSecretAlertEmails(text: string, monitorIds: string[]) {
             to: data.to,
             ...(Array.isArray(data.monitors) && {
               monitors: data.monitors.filter((id): id is string => typeof id === 'string'),
+            }),
+            ...(typeof data.includeFailureMessage === 'boolean' && {
+              includeFailureMessage: data.includeFailureMessage,
             }),
           }
         : undefined,

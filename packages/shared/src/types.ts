@@ -248,6 +248,8 @@ export type EmailAlert = {
   from: string;
   to: string;
   monitors?: string[];
+  /** Include a heartbeat job's `/fail` message body in alerts to this address. Exit codes are always included. */
+  includeFailureMessage?: boolean;
 };
 
 export type EmailAlertConfig = EmailAlert | EmailAlert[];
@@ -304,6 +306,8 @@ export type Webhook = {
   timeout?: number;
   /** IDs of the monitors whose alerts this webhook gets. Absent means every monitor; an empty list, none. */
   monitors?: string[];
+  /** Include a heartbeat job's `/fail` message body in alerts to this webhook. Exit codes are always included. */
+  includeFailureMessage?: boolean;
 };
 
 export type WebhookConfig = Webhook | Webhook[];
@@ -332,6 +336,8 @@ export type HeartbeatSignal = {
   lastFail?: number;
   lastStart?: number;
   message?: string;
+  /** Nonzero exit code from an exit-code ping, cleared on success or `/fail`. */
+  exitCode?: number;
   /** Recent run outcomes, oldest first, capped at HEARTBEAT_RUN_HISTORY. */
   runs?: HeartbeatRun[];
 };

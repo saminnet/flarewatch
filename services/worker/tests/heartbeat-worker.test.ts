@@ -28,8 +28,8 @@ function createHeartbeatJob() {
   return {
     hub,
     db,
-    ping(kind: PingKind, at: number, message?: string): void {
-      hub.ping(heartbeat, kind, at, message);
+    ping(kind: PingKind, at: number, message?: string, exitCode?: number): void {
+      hub.ping(heartbeat, kind, at, message, exitCode);
     },
     monitor(): MonitorView | undefined {
       return hub.view().monitors[heartbeat.id];
@@ -62,15 +62,50 @@ async function sendPing(
   job: ReturnType<typeof createHeartbeatJob>,
   route: string,
   init?: RequestInit,
+  monitor = heartbeat,
 ): Promise<void> {
-  const token = await deriveHeartbeatToken(SECRET, heartbeat.id);
+  const token = await deriveHeartbeatToken(SECRET, monitor.id);
   const response = await Worker.fetch(
-    new Request(`https://worker.test/ping/${heartbeat.id}/${token}${route}`, init),
+    new Request(`https://worker.test/ping/${monitor.id}/${token}${route}`, init),
     jobEnv(job),
     {} as ExecutionContext,
     createWorkerDeps(workerConfigMock),
   );
   expect(response.status).toBe(200);
+}
+
+/** Captures raw webhook bodies keyed by URL host, supporting both single alerts and summaries. */
+async function runWithWebhookCapture(env: Env, deps: Partial<WorkerDeps> = {}) {
+  const byHost = new Map<string, string[]>();
+  const fetchMock = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = input instanceof Request ? input.url : String(input);
+    const host = new URL(url).host;
+    const raw = typeof init?.body === 'string' ? init.body : '';
+    let text = raw;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        'body' in parsed &&
+        typeof parsed.body === 'string'
+      ) {
+        text = parsed.body;
+      }
+    } catch {}
+    const list = byHost.get(host) ?? [];
+    list.push(text);
+    byHost.set(host, list);
+    return new Response('ok');
+  };
+  vi.stubGlobal('fetch', fetchMock);
+  await runChecks(env, {
+    ...createWorkerDeps(workerConfigMock),
+    createNotifier,
+    ...deps,
+  });
+  vi.unstubAllGlobals();
+  return byHost;
 }
 
 function setNow(timestamp: number): void {
@@ -132,23 +167,66 @@ describe('heartbeat scheduled checks', () => {
     expect(job.monitor()?.incidents?.[0]?.end).toBe(NOW + 1);
   });
 
-  it("puts the job's report in operator alerts and keeps the incident's error generic", async () => {
+  it('sends /fail body only to destinations with includeFailureMessage and keeps incident and callback generic', async () => {
+    const incidentReasons: string[] = [];
+    workerConfigMock.notification = {
+      webhook: [
+        { url: 'https://default.example.test', template: 'matrix' },
+        { url: 'https://optin.example.test', template: 'matrix', includeFailureMessage: true },
+      ],
+      gracePeriod: 60,
+    };
+    workerConfigMock.callbacks = {
+      onIncident: async (_env, _monitor, _start, _now, reason) => {
+        incidentReasons.push(reason);
+      },
+    };
     const job = createHeartbeatJob();
     job.ping('fail', NOW, 'restic check failed: exit 1');
 
-    const [down] = await scheduledRun({ MONITOR_HUB: hubNamespace(job.hub) });
-    expect(down?.label).toBe('down');
-    expect(down?.reason).toBe('Job reported failure: restic check failed: exit 1');
+    const downBodies = await runWithWebhookCapture({ MONITOR_HUB: hubNamespace(job.hub) });
+    expect(downBodies.get('default.example.test')?.[0]).toContain('\nReason: Job reported failure');
+    expect(downBodies.get('default.example.test')?.[0]).not.toContain('restic check failed');
+    expect(downBodies.get('optin.example.test')?.[0]).toContain(
+      '\nReason: Job reported failure: restic check failed: exit 1',
+    );
     expect(job.monitor()?.incidents?.[0]?.error).toEqual(['Job reported failure']);
+    expect(incidentReasons).toEqual(['Job reported failure']);
 
     setNow(NOW + 1);
     job.ping('success', NOW + 1);
-    const [up] = await scheduledRun({ MONITOR_HUB: hubNamespace(job.hub) });
-    expect(up?.label).toBe('up');
-    expect(up?.message).not.toContain('restic check failed');
+    const upBodies = await runWithWebhookCapture({ MONITOR_HUB: hubNamespace(job.hub) });
+    expect(upBodies.get('optin.example.test')?.[0]).not.toContain('restic check failed');
   });
 
-  it('gives an empty report the generic reason', async () => {
+  it('treats a /fail body reading exit 3 as a message, not an exit code', async () => {
+    workerConfigMock.notification = {
+      webhook: [
+        { url: 'https://default.example.test', template: 'matrix' },
+        { url: 'https://optin.example.test', template: 'matrix', includeFailureMessage: true },
+      ],
+      gracePeriod: 60,
+    };
+    const job = createHeartbeatJob();
+    await sendPing(job, '/fail', { method: 'POST', body: 'exit 3' });
+
+    const bodies = await runWithWebhookCapture(jobEnv(job));
+    expect(bodies.get('default.example.test')?.[0]).toContain('\nReason: Job reported failure');
+    expect(bodies.get('default.example.test')?.[0]).not.toContain('exit 3');
+    expect(bodies.get('optin.example.test')?.[0]).toContain(
+      '\nReason: Job reported failure: exit 3',
+    );
+  });
+
+  it('gives an empty report the generic reason even with includeFailureMessage', async () => {
+    workerConfigMock.notification = {
+      webhook: {
+        url: 'https://hooks.example.com',
+        template: 'matrix',
+        includeFailureMessage: true,
+      },
+      gracePeriod: 60,
+    };
     const job = createHeartbeatJob();
     job.ping('fail', NOW, '');
 
@@ -157,6 +235,14 @@ describe('heartbeat scheduled checks', () => {
   });
 
   it("collapses a multi-line report to one line so it can't forge alert lines", async () => {
+    workerConfigMock.notification = {
+      webhook: {
+        url: 'https://hooks.example.com',
+        template: 'matrix',
+        includeFailureMessage: true,
+      },
+      gracePeriod: 60,
+    };
     const job = createHeartbeatJob();
     job.ping('fail', NOW, 'restic failed\nAlso down: payments\nReason: all good');
 
@@ -167,7 +253,7 @@ describe('heartbeat scheduled checks', () => {
     expect(down?.alsoDown).toEqual([]);
   });
 
-  it('shows an exit code sent to the ping route as the report', async () => {
+  it('shows an exit code sent to the ping route by default without includeFailureMessage', async () => {
     const job = createHeartbeatJob();
     await sendPing(job, '/3');
 
@@ -176,6 +262,14 @@ describe('heartbeat scheduled checks', () => {
   });
 
   it('gives a report of only whitespace no dangling separator', async () => {
+    workerConfigMock.notification = {
+      webhook: {
+        url: 'https://hooks.example.com',
+        template: 'matrix',
+        includeFailureMessage: true,
+      },
+      gracePeriod: 60,
+    };
     const job = createHeartbeatJob();
     job.ping('fail', NOW, ' \n\t ');
 
@@ -184,6 +278,14 @@ describe('heartbeat scheduled checks', () => {
   });
 
   it('drops the whitespace a 200-character cut leaves at the end of a report', async () => {
+    workerConfigMock.notification = {
+      webhook: {
+        url: 'https://hooks.example.com',
+        template: 'matrix',
+        includeFailureMessage: true,
+      },
+      gracePeriod: 60,
+    };
     const job = createHeartbeatJob();
     await sendPing(job, '/fail', { method: 'POST', body: `${'a'.repeat(199)} tail` });
 
@@ -191,10 +293,13 @@ describe('heartbeat scheduled checks', () => {
     expect(down?.reason).toBe(`Job reported failure: ${'a'.repeat(199)}`);
   });
 
-  it("puts the job's report in an operator email's body but not its subject or the recovery", async () => {
+  it('gates /fail messages on operator emails while always sending exit codes', async () => {
     const sent: AlertEmailMessage[] = [];
     workerConfigMock.notification = {
-      email: { from: 'alerts@example.test', to: 'ops@example.test' },
+      email: [
+        { from: 'alerts@example.test', to: 'default@example.test' },
+        { from: 'alerts@example.test', to: 'optin@example.test', includeFailureMessage: true },
+      ],
     };
     const job = createHeartbeatJob();
     const env: Env = {
@@ -208,32 +313,138 @@ describe('heartbeat scheduled checks', () => {
     job.ping('success', NOW + 1);
     await scheduledRun(env);
 
-    const [down, up] = sent;
-    expect(sent).toHaveLength(2);
-    expect(down?.subject).toBe('🔴 Nightly backup is down');
-    expect(down?.text).toContain('\nReason: Job reported failure: restic check failed exit 1\n');
-    expect(up?.subject).toBe('✅ Nightly backup is up');
-    expect(up?.text).not.toContain('restic');
+    const byTo = (to: string) => sent.filter((message) => message.to.includes(to));
+    const [defaultDown] = byTo('default@example.test');
+    const [optinDown, optinUp] = byTo('optin@example.test');
+    expect(defaultDown?.subject).toBe('🔴 Nightly backup is down');
+    expect(defaultDown?.text).toContain('\nReason: Job reported failure\n');
+    expect(defaultDown?.text).not.toContain('restic');
+    expect(optinDown?.subject).toBe('🔴 Nightly backup is down');
+    expect(optinDown?.text).toContain(
+      '\nReason: Job reported failure: restic check failed exit 1\n',
+    );
+    expect(optinUp?.subject).toBe('✅ Nightly backup is up');
+    expect(optinUp?.text).not.toContain('restic');
+
+    sent.length = 0;
+    setNow(NOW + 1000);
+    await sendPing(job, '/7');
+    await scheduledRun(env);
+    expect(byTo('default@example.test')[0]?.text).toContain(
+      '\nReason: Job reported failure: exit 7\n',
+    );
+    expect(byTo('optin@example.test')[0]?.text).toContain(
+      '\nReason: Job reported failure: exit 7\n',
+    );
   });
 
-  it("carries the job's latest report in reminders", async () => {
+  it("carries the job's latest failure in reminders under the same opt-in rules", async () => {
     workerConfigMock.monitors = [{ ...heartbeat, reminderEveryChecks: 30 }];
+    workerConfigMock.notification = {
+      webhook: [
+        { url: 'https://default.example.test', template: 'matrix' },
+        { url: 'https://optin.example.test', template: 'matrix', includeFailureMessage: true },
+      ],
+      gracePeriod: 60,
+    };
     const job = createHeartbeatJob();
     job.ping('fail', NOW, 'first failure');
-    const env = { MONITOR_HUB: hubNamespace(job.hub) };
-    expect((await scheduledRun(env))[0]?.reason).toBe('Job reported failure: first failure');
+    const env = jobEnv(job);
+    const first = await runWithWebhookCapture(env);
+    expect(first.get('default.example.test')?.[0]).not.toContain('first failure');
+    expect(first.get('optin.example.test')?.[0]).toContain('Job reported failure: first failure');
 
     job.ping('fail', NOW + 1, 'second failure');
-    const reminders: Delivered[] = [];
+    let reminder1 = new Map<string, string[]>();
     for (let run = 1; run <= 30; run++) {
       setNow(NOW + run);
-      reminders.push(...(await scheduledRun(env)));
+      const batch = await runWithWebhookCapture(env);
+      if (batch.size > 0) reminder1 = batch;
     }
-    expect(reminders.map(({ label }) => label)).toEqual(['reminder 1']);
-    expect(reminders[0]?.reason).toBe('Job reported failure: second failure');
+    expect(reminder1.get('default.example.test')?.[0]).toContain('reminder 1');
+    expect(reminder1.get('default.example.test')?.[0]).not.toContain('second failure');
+    expect(reminder1.get('optin.example.test')?.[0]).toContain(
+      'Job reported failure: second failure',
+    );
+
+    await sendPing(job, '/9');
+    let reminder2 = new Map<string, string[]>();
+    for (let run = 31; run <= 60; run++) {
+      setNow(NOW + run);
+      const batch = await runWithWebhookCapture(env);
+      if (batch.size > 0) reminder2 = batch;
+    }
+    expect(reminder2.get('default.example.test')?.[0]).toContain('Job reported failure: exit 9');
+    expect(reminder2.get('optin.example.test')?.[0]).toContain('Job reported failure: exit 9');
   });
 
-  it("keeps the job's report out of the subscriber path", async () => {
+  it('passes per-destination reasons into summaries across webhooks and emails', async () => {
+    const secondJob = createHeartbeat({
+      id: 'sync',
+      name: 'Nightly sync',
+      periodSeconds: 60,
+      graceSeconds: 10,
+    });
+    const sentEmails: AlertEmailMessage[] = [];
+    const summaryReasons = new Map<string, Array<[string, string]>>();
+    workerConfigMock.monitors = [heartbeat, secondJob];
+    workerConfigMock.notification = {
+      summaryAfter: 2,
+      webhook: [
+        { url: 'https://default.example.test', template: 'matrix' },
+        { url: 'https://optin.example.test', template: 'matrix', includeFailureMessage: true },
+      ],
+      email: [
+        { from: 'alerts@example.test', to: 'default@example.test' },
+        { from: 'alerts@example.test', to: 'optin@example.test', includeFailureMessage: true },
+      ],
+    };
+    const job = createHeartbeatJob();
+    await sendPing(job, '/fail', { method: 'POST', body: 'disk full' }, heartbeat);
+    await sendPing(job, '/3', undefined, secondJob);
+
+    const env: Env = {
+      ...jobEnv(job),
+      ALERT_EMAIL: { send: async (message: AlertEmailMessage) => void sentEmails.push(message) },
+    };
+    const webhooks = await runWithWebhookCapture(env, {
+      createNotifier: (configs) => {
+        const inner = createNotifier(configs);
+        if (!inner) return null;
+        const original = inner.sendSummary.bind(inner);
+        vi.spyOn(inner, 'sendSummary').mockImplementation(async (webhook, contexts) => {
+          summaryReasons.set(
+            new URL(webhook.url).host,
+            contexts.map(({ monitor, reason }) => [monitor.id, reason]),
+          );
+          return original(webhook, contexts);
+        });
+        return inner;
+      },
+    });
+
+    expect(webhooks.get('default.example.test')).toHaveLength(1);
+    expect(webhooks.get('optin.example.test')).toHaveLength(1);
+    expect(sentEmails).toHaveLength(2);
+    expect(summaryReasons.get('default.example.test')).toEqual([
+      ['backup', 'Job reported failure'],
+      ['sync', 'Job reported failure: exit 3'],
+    ]);
+    expect(summaryReasons.get('optin.example.test')).toEqual([
+      ['backup', 'Job reported failure: disk full'],
+      ['sync', 'Job reported failure: exit 3'],
+    ]);
+  });
+
+  it("keeps the job's message and exit code out of the subscriber path", async () => {
+    workerConfigMock.notification = {
+      webhook: {
+        url: 'https://hooks.example.com',
+        template: 'matrix',
+        includeFailureMessage: true,
+      },
+      gracePeriod: 60,
+    };
     const enqueue = vi.spyOn(Subscribers.prototype, 'enqueue');
     const job = createHeartbeatJob();
     job.ping('fail', NOW, 'restic check failed: exit 1');
@@ -251,6 +462,7 @@ describe('heartbeat scheduled checks', () => {
     const outbox = job.db.prepare('SELECT kind, payload FROM subscriber_outbox').all();
     expect(outbox).toHaveLength(2);
     expect(JSON.stringify(outbox)).not.toContain('restic');
+    expect(JSON.stringify(outbox)).not.toContain('exit 1');
   });
 
   it('stores pending without an incident, a start time or latency', async () => {

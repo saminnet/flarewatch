@@ -73,3 +73,22 @@ it('keeps a late run lateSec when the period or grace changes, and measures the 
     lateSec: 100,
   });
 });
+
+it('tracks exitCode separately from /fail messages and clears it on /fail and success', () => {
+  const monitor = createHeartbeat({ periodSeconds: 60, graceSeconds: 10 });
+  const exited = applyPing(monitor, {}, 'fail', 100, undefined, 3);
+  expect(exited.exitCode).toBe(3);
+  expect(exited.message).toBe('exit 3');
+
+  const failedWithBody = applyPing(monitor, exited, 'fail', 110, 'exit 3');
+  expect(failedWithBody.exitCode).toBeUndefined();
+  expect(failedWithBody.message).toBe('exit 3');
+
+  const exitedAgain = applyPing(monitor, failedWithBody, 'fail', 120, undefined, 127);
+  expect(exitedAgain.exitCode).toBe(127);
+  expect(exitedAgain.message).toBe('exit 127');
+
+  const recovered = applyPing(monitor, exitedAgain, 'success', 130);
+  expect(recovered.exitCode).toBeUndefined();
+  expect(recovered.message).toBeUndefined();
+});

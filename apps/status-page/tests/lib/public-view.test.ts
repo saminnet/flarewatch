@@ -82,7 +82,13 @@ const state: StatusView = {
       status: 'late',
       startedAt: 100,
       incidents: [],
-      heartbeat: { status: 'late', lastSuccess: 100, deadline: 130, message: 'secret job reason' },
+      heartbeat: {
+        status: 'late',
+        lastSuccess: 100,
+        deadline: 130,
+        message: 'secret job reason',
+        exitCode: 42,
+      },
     },
     'hidden-job': {
       status: 'down',
@@ -305,6 +311,7 @@ describe('snapshots', () => {
     const snapshot = visitorSnapshot(config, state, maintenances);
 
     expect(snapshot.monitors.map((monitor) => monitor.id)).toEqual(['public', 'job']);
+    expect(snapshot.state?.monitors.job?.heartbeat).not.toHaveProperty('exitCode');
     expect(snapshot.groups).toEqual({ Services: ['public'] });
     expect(snapshot.maintenances.map(({ id, monitors }) => ({ id, monitors }))).toEqual([
       { id: 'mixed', monitors: ['public'] },

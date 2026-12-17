@@ -274,7 +274,7 @@ export async function runChecks(
       incidentStartTime: alert.incidentStartTime,
       currentTime: at,
       downtimeSeconds: at - alert.incidentStartTime,
-      reason: operatorReason(alert),
+      reason: alert.error,
       timeZone: config.notification?.timeZone ?? 'UTC',
       alsoDown: alert.alsoDown,
       ...(alert.ackedBy !== undefined && { ackedBy: alert.ackedBy }),
@@ -319,9 +319,9 @@ export async function runChecks(
     let channelIndex = 0;
     const addChannel = (
       destination: string,
-      channel: { monitors?: string[] },
+      channel: { monitors?: string[]; includeFailureMessage?: boolean },
       marginMs: number,
-      sendGroup: (group: Entry[]) => Promise<boolean>,
+      sendGroup: (contexts: NotificationContext[]) => Promise<boolean>,
     ) => {
       const index = channelIndex++;
       const routed = entries.filter(({ alert, ctx }) => ctx && routes(channel, alert.monitorId));
@@ -335,7 +335,11 @@ export async function runChecks(
         if (early) firstEarlyDelivery ??= performance.now();
         else firstDelivery ??= performance.now();
         try {
-          if (await sendGroup(group)) {
+          const contexts = group.map(({ alert, ctx }) => ({
+            ...ctx!,
+            reason: operatorReason(alert, Boolean(channel.includeFailureMessage)),
+          }));
+          if (await sendGroup(contexts)) {
             deliverySuccesses++;
             for (const entry of group) entry.status = 'delivered';
           }
@@ -353,18 +357,13 @@ export async function runChecks(
           `webhook:${webhookDestination(webhook)}`,
           webhook,
           webhook.timeout ?? DEFAULT_WEBHOOK_TIMEOUT_MS,
-          async (group) => {
+          async (contexts) => {
             const results =
-              group.length > 1
-                ? [
-                    await notifier.sendSummary(
-                      webhook,
-                      group.map(({ ctx }) => ctx!),
-                    ),
-                  ]
+              contexts.length > 1
+                ? [await notifier.sendSummary(webhook, contexts)]
                 : await notifier.send(
-                    group[0]!.ctx!,
-                    formatNotificationMessage(group[0]!.ctx!),
+                    contexts[0]!,
+                    formatNotificationMessage(contexts[0]!),
                     webhook,
                   );
             return results.some((result) => result.success);
@@ -373,11 +372,11 @@ export async function runChecks(
       }
     }
     for (const email of emails) {
-      addChannel(`email:${email.to.toLowerCase()}`, email, DEFAULT_EMAIL_MARGIN_MS, (group) =>
+      addChannel(`email:${email.to.toLowerCase()}`, email, DEFAULT_EMAIL_MARGIN_MS, (contexts) =>
         sendAlertEmail(
           env.ALERT_EMAIL,
           email,
-          group.map(({ ctx }) => ctx!),
+          contexts,
           Math.min(DEFAULT_EMAIL_MARGIN_MS, Math.max(1_000, deliverBy - Date.now())),
         ),
       );

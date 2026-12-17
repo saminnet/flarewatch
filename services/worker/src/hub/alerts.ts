@@ -69,6 +69,13 @@ export function routesToWebhook(policy: AlertPolicy, id: string): boolean {
   return !policy.webhookIds || policy.webhookIds.includes(id);
 }
 
+/**
+ * A job's own failure report while it is down from a failure ping: either a nonzero exit
+ * code (shown on every operator destination) or a `/fail` message (opt-in per destination).
+ * For operator alerts only: the incident's public error stays generic.
+ */
+export type FailureReport = { kind: 'exitCode'; code: number } | { kind: 'message'; text: string };
+
 export interface Alert {
   ackedBy?: string;
   expiryDate?: number;
@@ -84,10 +91,10 @@ export interface Alert {
   /** Reminders only: this one's number, counted from 1. */
   reminder?: number;
   /**
-   * A job's own failure report, the body of its last /fail ping, while it is down
-   * from one. For operator alerts only: the incident's public error stays generic.
+   * A job's own failure report while it is down from a failure ping.
+   * For operator alerts only: the incident's public error stays generic.
    */
-  reported?: string;
+  reported?: FailureReport;
   /**
    * The incident's reopened_at when the alert was decided. A reopen resets the
    * counters an outcome updates, so an outcome from before it is dropped.
@@ -101,11 +108,19 @@ export interface Alert {
 }
 
 /**
- * The reason operator channels show: the incident's error, then the job's own report on one
- * line, so a multi-line report can't forge lines such as "Also down:" in a plain-text mail.
+ * The reason an operator destination shows: the incident's error, plus a job's exit code
+ * (always) or its `/fail` message (when the destination opts in), collapsed to one line so
+ * a multi-line report can't forge lines such as "Also down:" in a plain-text mail.
  */
-export function operatorReason(alert: Pick<Alert, 'error' | 'reported'>): string {
-  const report = singleLine(alert.reported ?? '').trim();
+export function operatorReason(
+  alert: Pick<Alert, 'error' | 'reported'>,
+  includeFailureMessage = false,
+): string {
+  const { reported } = alert;
+  if (!reported) return alert.error;
+  if (reported.kind === 'exitCode') return `${alert.error}: exit ${reported.code}`;
+  if (!includeFailureMessage) return alert.error;
+  const report = singleLine(reported.text).trim();
   return report ? `${alert.error}: ${report}` : alert.error;
 }
 
