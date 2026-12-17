@@ -49,12 +49,6 @@ A monitor is one line:
 
 FlareWatch can run on Cloudflare's free tier. It uses two Workers, a Durable Object, one KV namespace and one cron trigger. The [deploy guide](docs/deploy.md#cost) shows what counts toward the limits.
 
-## Compared to others
-
-- [Uptime Kuma](https://github.com/louislam/uptime-kuma) and [Gatus](https://github.com/TwiN/gatus) do more, but they need a server that's always on.
-- [Upptime](https://github.com/upptime/upptime) needs no server either. It runs on GitHub Actions, which schedule checks every 5 minutes at best.
-- FlareWatch needs no server, checks every minute, and costs nothing on the free tier.
-
 ## Docs
 
 - [Deploy](docs/deploy.md): API token, secrets, custom domain, cost, uninstall
