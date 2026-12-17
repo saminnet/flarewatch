@@ -27,6 +27,7 @@ const MAX_ERROR_CHARS = 500;
 const IMPORT_PAGE = 100;
 
 export interface IncidentUpdate {
+  checkedAt?: number;
   monitorId: string;
   changeType: 'none' | 'up' | 'down' | 'error';
   isUp: boolean;

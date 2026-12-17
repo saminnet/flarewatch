@@ -24,11 +24,23 @@ type Reservation =
   | { state: ReservationState.Consumed; now: number };
 
 type Event =
+  | { type: 'takeCallbacks' }
   | { type: 'recordEarly'; now: number; run: number; batch: EarlyBatch }
   | { type: 'record'; now: number };
 
+const isDown = (update: IncidentUpdate) => update.changeType === 'down';
+
 function step(reservation: Reservation, event: Event): Reservation {
   switch (event.type) {
+    case 'takeCallbacks':
+      if (reservation.state !== ReservationState.Reserved) return reservation;
+      return {
+        ...reservation,
+        batches: reservation.batches.map((batch) => ({
+          ...batch,
+          updates: batch.updates.filter((update) => !isDown(update)),
+        })),
+      };
     case 'recordEarly':
       if (reservation.state === ReservationState.Consumed) return reservation;
       if (reservation.state === ReservationState.Reserved)
@@ -137,6 +149,24 @@ export class RunReservations {
       if (restored.inline.size || restored.reservations.size !== snapshot.reservations.size)
         throw new Error('Incomplete reservation export');
     });
+  }
+
+  takeCallbacks(now: number, own?: string) {
+    const pending: (IncidentUpdate & { checkedAt: number })[] = [];
+    for (const [token, row] of this.reservations) {
+      if (
+        token === own ||
+        row.state !== ReservationState.Reserved ||
+        row.now > now ||
+        row.now <= now - TTL_SECONDS
+      )
+        continue;
+      const updates = row.batches.flatMap((batch) => batch.updates.filter(isDown));
+      if (!updates.length) continue;
+      for (const update of updates) pending.push({ ...update, checkedAt: row.now });
+      this.write(token, row, { type: 'takeCallbacks' });
+    }
+    return pending.sort((a, b) => a.checkedAt - b.checkedAt);
   }
 
   newerMonitors(now: number, token?: string): Set<string> {

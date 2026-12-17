@@ -131,13 +131,13 @@ it.each(['committed', 'late', 'after final'] as const)(
     await flush();
     probes.get('b')!.resolve(downResponse());
     await flush();
-    expect(replies).toEqual([1]);
+    expect(replies).toEqual([]);
     expect(sends).toEqual([]);
     expect(callbacks).toEqual([]);
     if (mode === 'late') expect(recordEarly(...late!)?.alerts[0]?.monitorId).toBe('a');
     probes.get('c')!.resolve(downResponse());
     await pending;
-    const expected = mode === 'committed' ? ['a', 'b', 'c'] : ['b', 'a', 'c'];
+    const expected = ['a', 'b', 'c'];
     expect(downIds(sends)).toEqual(expected);
     expect(callbacks).toEqual(expected);
     if (mode === 'after final') expect(recordEarly(...late!)).toBeNull();
@@ -477,9 +477,13 @@ it('holds dispatch while five unrelated probes wait for headers', async () => {
   const pending = run();
   probes.get('broken')!.resolve(downResponse());
   await flush();
-  expect(hub.view().monitors.broken?.status).toBe('down');
+  expect(hub.view().monitors.broken).toBeUndefined();
   expect(sends).toEqual([]);
-  for (const id of ['a', 'b', 'c', 'd', 'e']) probes.get(id)!.resolve(healthy());
+  probes.get('a')!.resolve(healthy());
+  await flush();
+  expect(hub.view().monitors.broken?.status).toBe('down');
+  expect(downIds(sends)).toEqual(['broken']);
+  for (const id of ['b', 'c', 'd', 'e']) probes.get(id)!.resolve(healthy());
   await pending;
   expect(downIds(sends)).toEqual(['broken']);
 });
@@ -519,4 +523,33 @@ it.each([
   connections: number;
 }[])('reserves probe headroom for $name', ({ overrides, requests, connections }) => {
   expect(probeHeadroom({ ...target('a'), ...overrides })).toEqual({ requests, connections });
+});
+
+it('reports a stranded down callback once at its original time before recovery', async () => {
+  const events: [boolean, number][] = [];
+  const { hub, probes, sends, run } = setup([target('a')], {
+    notification: { webhook: hook('ops') },
+    callbacks: {
+      onStatusChange: async (_env, _monitor, up, _since, at) => {
+        events.push([up, at]);
+      },
+    },
+  });
+  const policy = { gracePeriodSeconds: 0, skipIds: [], skipErrorChanges: false };
+  const record = { ...check('a', down()), monitor: target('a') };
+  const first = hub.recordEarly('interrupted', 0, now - 60, [record], policy, false, {}, [
+    record.monitor,
+  ]);
+  expect(first?.alerts).toHaveLength(1);
+  const pending = run();
+  probes.get('a')!.resolve(healthy());
+  await pending;
+  expect(events).toEqual([
+    [false, now - 60],
+    [true, now],
+  ]);
+  expect(sends).toEqual([]);
+  expect(
+    hub.record(now - 60, [record], policy, false, {}, { token: 'interrupted', released: [] }),
+  ).toEqual({ updates: [], alerts: [] });
 });

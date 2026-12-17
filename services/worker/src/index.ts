@@ -446,7 +446,9 @@ export async function runChecks(
     if (
       !policy ||
       earlyWork ||
+      holdUntilFinal ||
       pendingEarly.size === 0 ||
+      earlyCapacity() < 1 ||
       !canSpendEarly(1) ||
       running.size === 0 ||
       earlyRecords >= MAX_EARLY_RECORDS
@@ -483,7 +485,7 @@ export async function runChecks(
         } finally {
           earlyRecordRpcMs += performance.now() - rpcStart;
         }
-        if (!reply || holdUntilFinal) return;
+        if (!reply) return;
         const { entries, channels, outcomes } = prepareDelivery(reply.alerts, true);
         const requests = channels.reduce((sum, channel) => sum + channel.routed.length, 0);
         if (requests > 0 && (!canSpendEarly(requests) || earlyCapacity() < 1)) {
@@ -579,7 +581,7 @@ export async function runChecks(
         monitor,
         update.isUp,
         update.incidentStartTime,
-        currentTime,
+        update.checkedAt ?? currentTime,
         update.error,
       );
     }
@@ -591,7 +593,7 @@ export async function runChecks(
         env,
         monitor,
         update.incidentStartTime,
-        currentTime,
+        update.checkedAt ?? currentTime,
         update.error,
       );
     }

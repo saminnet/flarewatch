@@ -1,3 +1,4 @@
+import { stepReminder } from './follow-up-lifecycle';
 import { FailureStreakState, stepFailureStreak } from './failure-streak';
 import { DurableObject } from 'cloudflare:workers';
 import { initialRunStatus } from '@flarewatch/shared/initial-run';
@@ -40,6 +41,7 @@ import {
 import {
   Alerts,
   recoveryAlert,
+  reminderLifecycle,
   routesToWebhook,
   type Alert,
   type AlertOutcome,
@@ -160,11 +162,32 @@ export class MonitorHub extends DurableObject<Env> {
       const handback =
         own?.batches.flatMap((batch) => (early?.released.includes(batch.id) ? [] : batch.alerts)) ??
         [];
+      const currentHandback = (
+        open = this.incidents.open(handback.map((alert) => alert.monitorId)),
+      ) =>
+        handback.filter((alert) => {
+          const incident = open.get(alert.monitorId);
+          const current =
+            incident &&
+            incident.id === alert.incident &&
+            incident.reopenedAt === alert.reopenedAt &&
+            incident.upSince === null &&
+            (alert.kind !== 'down' || incident.alert.state === 'sending') &&
+            (alert.kind === 'error'
+              ? incident.alert.errorRun === alert.run
+              : incident.alert.run === alert.run);
+          if (!current) this.alerts.record([{ ...alert, delivered: false, deferred: true }]);
+          return current;
+        });
       // A run that outlasted a later one would put older results over newer ones.
       if (last && now < Number(last.value)) {
         snapshot.save();
-        return { updates: [], alerts: handback };
+        return {
+          updates: [],
+          alerts: handback.length ? currentHandback() : [],
+        };
       }
+      const pendingCallbacks = snapshot.takeCallbacks(now, early?.token);
       const newer = snapshot.newerMonitors(now, early?.token);
       const applied = new Set(own?.batches.flatMap((batch) => batch.applied));
       const skip = (id: string) => applied.has(id) || newer.has(id);
@@ -339,8 +362,12 @@ export class MonitorHub extends DurableObject<Env> {
       if (subscribers) this.enqueueAlerts(alerts, updates, open, monitors, now, run, policy);
       if (!policy) this.sql.exec('DELETE FROM pending_recoveries');
       return {
-        updates: [...(own?.batches.flatMap((batch) => batch.updates) ?? []), ...updates],
-        alerts: [...handback, ...alerts, ...warningAlerts],
+        updates: [
+          ...pendingCallbacks,
+          ...(own?.batches.flatMap((batch) => batch.updates) ?? []),
+          ...updates,
+        ],
+        alerts: [...currentHandback(open), ...alerts, ...warningAlerts],
       };
     });
   }
@@ -370,7 +397,6 @@ export class MonitorHub extends DurableObject<Env> {
       )
         return null;
       const settings = subscriberSettings(page, monitors);
-      snapshot.sweep(now);
       const related = new Set(
         monitors.flatMap(({ id, dependsOn }) => (dependsOn?.length ? [id, ...dependsOn] : [])),
       );
@@ -403,6 +429,28 @@ export class MonitorHub extends DurableObject<Env> {
       }
       const applied = monitors.filter(({ id }) => selected.has(id)).map(({ id }) => id);
       const run = own?.run ?? (last?.runs ?? 0) + 1;
+      const open = this.incidents.open(applied);
+      const canWaitForFinal = (id: string) => {
+        const incident = open.get(id);
+        const { monitor, result } = selected.get(id)!;
+        if (
+          !incident ||
+          incident.upSince !== null ||
+          incident.alert.state !== 'sent' ||
+          incident.alert.errorDue ||
+          result.ok ||
+          incident.incident.error[incident.incident.error.length - 1] !== result.error
+        )
+          return false;
+        return !stepReminder(reminderLifecycle(incident.alert, incident.reopenedAt), {
+          type: 'eligible',
+          run,
+          interval: monitor.reminderEveryChecks,
+          eligible: true,
+        }).claim;
+      };
+      if (applied.length > 0 && applied.every(canWaitForFinal)) return null;
+      snapshot.sweep(now);
       const rows = new Map(
         this.sql
           .exec<MonitorRow>(
@@ -411,7 +459,6 @@ export class MonitorHub extends DurableObject<Env> {
           )
           .map((row) => [row.id, row]),
       );
-      const open = this.incidents.open(applied);
       const updates: IncidentUpdate[] = [];
       const warnings = new Map<string, ReturnType<typeof parseWarning>>();
       for (const monitorId of applied) {

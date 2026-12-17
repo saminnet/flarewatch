@@ -130,8 +130,14 @@ it('hands back a pending alert once after two newer completions, without stale c
   const { hub, early, final, rows, sweep } = setup();
   const reply = early('stale');
   expect(reply?.alerts).toMatchObject([{ monitorId: 'a', kind: 'down' }]);
-  final(undefined, [], now + 1, [a, b]);
-  final(undefined, [], now + 2, healthy);
+  expect(
+    final(undefined, [], now + 1, [a, b])
+      .updates.filter((u) => u.changeType === 'down')
+      .map((u) => u.monitorId),
+  ).toEqual(['a', 'b']);
+  expect(final(undefined, [], now + 2, [a, b]).updates.every((u) => u.changeType === 'none')).toBe(
+    true,
+  );
   const newer = hub.view();
   expect(final('stale')).toEqual({ updates: [], alerts: reply?.alerts });
   expect(final('stale')).toEqual({ updates: [], alerts: [] });
@@ -319,4 +325,61 @@ it('refuses export while a subscriber alarm still has mail to send', () => {
   );
   expect(() => hub.prepareReservationDowngrade()).toThrow('Pending subscriber mail');
   expect(db.prepare("SELECT key FROM meta WHERE key='early:closed'").get()).toBeUndefined();
+});
+
+it('returns a pending down callback before recovery and never hands back the stale alert', () => {
+  const { hub, early, final } = setup();
+  expect(early('late')?.alerts).toHaveLength(1);
+  const next = final(undefined, [], now + 60, healthy);
+  expect(next.updates.filter((u) => u.monitorId === 'a').map((u) => u.changeType)).toEqual([
+    'down',
+    'up',
+  ]);
+  expect(final('late')).toEqual({ alerts: [], updates: [] });
+  expect(hub.view().monitors.a?.status).toBe('up');
+  hub.prepareReservationDowngrade();
+});
+
+it('does not give a held alert back after another run claims the same incident', () => {
+  const { early, final } = setup();
+  expect(early('late')?.alerts).toMatchObject([{ run: 1 }]);
+  expect(final(undefined, [], now + 1200, [a]).alerts).toMatchObject([{ run: 2 }]);
+  expect(final('late')).toEqual({ alerts: [], updates: [] });
+});
+
+it('skips unchanged outage reservations without postponing a reminder or changed error', () => {
+  const { hub, rows } = setup();
+  const target = { ...a, monitor: { ...a.monitor, reminderEveryChecks: 2 } };
+  const begin = (time: number, record = target) =>
+    hub.recordEarly('repeat', 0, time, [record], policy, false, {}, [target.monitor]);
+  const first = hub.record(now, [target], policy);
+  hub.confirmAlerts(first.alerts.map((alert) => ({ ...alert, delivered: true })));
+  expect(begin(now + 60)).toBeNull();
+  expect(rows()).toEqual([]);
+  expect(hub.record(now + 60, [target], policy).alerts).toEqual([]);
+  expect(begin(now + 120)?.alerts).toMatchObject([{ kind: 'reminder', run: 3 }]);
+  hub.record(now + 120, [target], policy, false, {}, { token: 'repeat', released: [0] });
+  const changed = { ...check('a', down('Timeout')), monitor: target.monitor };
+  expect(
+    hub.recordEarly('changed', 0, now + 180, [changed], policy, false, {}, [target.monitor])
+      ?.alerts,
+  ).toMatchObject([{ kind: 'error' }]);
+});
+
+it('defers a held error during recovery and sends it once if the failure returns', () => {
+  const { hub, early, final } = setup();
+  const record = (at: number, result: typeof a) => {
+    const reply = final(undefined, [], at, [result]);
+    hub.confirmAlerts(reply.alerts.map((alert) => ({ ...alert, delivered: true })));
+    return reply.alerts;
+  };
+  record(now - 180, a);
+  record(now - 120, healthy[0]!);
+  expect(record(now - 60, a)).toMatchObject([{ kind: 'down' }]);
+  const changed = check('a', down('Timeout'));
+  expect(early('held', 0, now, [changed])?.alerts).toMatchObject([{ kind: 'error' }]);
+  expect(record(now + 60, healthy[0]!)).toEqual([]);
+  expect(final('held', [], now, [changed])).toEqual({ updates: [], alerts: [] });
+  expect(record(now + 120, changed)).toMatchObject([{ kind: 'error', error: 'Timeout' }]);
+  expect(record(now + 180, changed)).toEqual([]);
 });
