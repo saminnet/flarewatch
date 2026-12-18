@@ -13,6 +13,7 @@ it('retries the site dispatch after publication without republishing or releasin
   const cwd = mkdtempSync(join(tmpdir(), 'release-'));
   onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, 'CHANGELOG.md'), '## Unreleased\n\n## 1.2.3 - 2025-02-01\n\nA fix.\n');
+  const output = join(cwd, 'github-output');
   const steps = workflow.split('      - name: ').slice(1);
   const dryRun = (existing: string, fail = '') => {
     let tag = '';
@@ -22,6 +23,7 @@ it('retries the site dispatch after publication without republishing or releasin
       if (step.includes('if: steps.version.outputs.publish') && !publish) continue;
       if (step.includes('if: steps.version.outputs.tag') && !tag) continue;
       const script = step.split('        run: ')[1]!.trimEnd().replace(/^\|\n/, '');
+      writeFileSync(output, '');
       const result = spawnSync(
         'bash',
         [
@@ -47,15 +49,17 @@ it('retries the site dispatch after publication without republishing or releasin
             FAIL: fail,
             SHA: 'abc',
             TAG: tag,
-            GITHUB_OUTPUT: '/dev/stdout',
+            GITHUB_OUTPUT: output,
             RUNNER_TEMP: cwd,
             GITHUB_REPOSITORY: 'example/project',
           },
         },
       );
-      for (const line of result.stdout.split('\n')) {
+      for (const line of readFileSync(output, 'utf8').split('\n')) {
         if (line === 'publish=true') publish = true;
         if (line.startsWith('tag=')) tag = line.slice(4);
+      }
+      for (const line of result.stdout.split('\n')) {
         if (line === 'published' || line === 'dispatched') effects.push(line);
       }
       if (result.status !== 0) return { effects, failed: true };
