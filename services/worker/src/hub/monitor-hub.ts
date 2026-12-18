@@ -1,3 +1,5 @@
+import { claimCallbacks, confirmCallbacks, enqueueCallbacks } from './callbacks';
+import { readExpiry, stepExpiryReceipt, type ExpiryRow } from './expiry-lifecycle';
 import { stepReminder } from './follow-up-lifecycle';
 import { FailureStreakState, stepFailureStreak } from './failure-streak';
 import { DurableObject } from 'cloudflare:workers';
@@ -79,7 +81,7 @@ type MonitorRow = {
 /** One check run's samples: monitor id to [latency, location]. */
 type Samples = Record<string, [number, string]>;
 type RecordPage = Pick<PageConfig, 'subscribers' | 'visibility'>;
-type RecordReply = { updates: IncidentUpdate[]; alerts: Alert[] };
+type RecordReply = { callbackClaim?: number; updates: IncidentUpdate[]; alerts: Alert[] };
 type EarlyHandback = { token: string; released: number[] };
 
 function subscriberSettings(page: RecordPage, monitors: Monitor[]): string {
@@ -108,6 +110,11 @@ export class MonitorHub extends DurableObject<Env> {
   private readonly incidents: Incidents;
   private readonly alerts: Alerts;
   private readonly subscribers: Subscribers;
+  private revision = crypto.randomUUID();
+
+  conditionalView(revision: string | null) {
+    return revision === this.revision ? null : { revision: this.revision, view: this.view() };
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -146,6 +153,8 @@ export class MonitorHub extends DurableObject<Env> {
     subscribers = false,
     page?: RecordPage,
     early?: EarlyHandback,
+    startedMs?: number,
+    callbacks = false,
   ): RecordReply {
     return this.sql.transaction(() => {
       const snapshot = new RunReservations(this.sql);
@@ -181,7 +190,7 @@ export class MonitorHub extends DurableObject<Env> {
           return current;
         });
       // A run that outlasted a later one would put older results over newer ones.
-      if (last && now < Number(last.value)) {
+      if (snapshot.stale(now, startedMs)) {
         snapshot.save();
         return {
           updates: [],
@@ -189,7 +198,7 @@ export class MonitorHub extends DurableObject<Env> {
         };
       }
       const pendingCallbacks = snapshot.takeCallbacks(now, early?.token);
-      const newer = snapshot.newerMonitors(now, early?.token);
+      const newer = snapshot.newerMonitors(now, early?.token, startedMs);
       const applied = new Set(own?.batches.flatMap((batch) => batch.applied));
       const skip = (id: string) => applied.has(id) || newer.has(id);
       const monitors = records.map(({ monitor }) => monitor);
@@ -222,7 +231,7 @@ export class MonitorHub extends DurableObject<Env> {
 
         if (record.monitor.method !== 'HEARTBEAT') {
           const check = 'check' in record ? record.check : undefined;
-          if (!check) continue;
+          if (!check || newer.has(monitor.id)) continue;
           result = check.result;
           // A proxy names its own location; a long one would bloat the hour's row.
           samples[monitor.id] = [result.latency ?? 0, check.location.slice(0, 64)];
@@ -286,15 +295,20 @@ export class MonitorHub extends DurableObject<Env> {
             monitor.id,
             now - HISTORY_RETENTION_SECONDS,
           );
-          const claimed = this.sql.exec(
-            `INSERT INTO expiry_alerts (monitor_id, expiry_date, run) VALUES (?, ?, ?)
-               ON CONFLICT DO UPDATE SET run = excluded.run, retry_run = NULL
-               WHERE retry_run IS NOT NULL AND retry_run <= excluded.run RETURNING monitor_id`,
+          const [receipt] = this.sql.exec<ExpiryRow>(
+            'SELECT run,retry_run,lease_until FROM expiry_alerts WHERE monitor_id=? AND expiry_date=?',
             monitor.id,
             warning.expiryDate,
-            run,
           );
-          if (claimed.length > 0) {
+          const claim = stepExpiryReceipt(readExpiry(receipt), { type: 'eligible', run, now });
+          if (claim.effect === 'claim') {
+            this.sql.exec(
+              'INSERT OR REPLACE INTO expiry_alerts (monitor_id, expiry_date, run, lease_until, retry_run) VALUES (?, ?, ?, ?, NULL)',
+              monitor.id,
+              warning.expiryDate,
+              claim.next.run,
+              claim.next.until,
+            );
             this.sql.exec(
               `DELETE FROM expiry_alerts WHERE monitor_id = ? AND expiry_date IN (
                  SELECT expiry_date FROM expiry_alerts WHERE monitor_id = ?
@@ -338,6 +352,7 @@ export class MonitorHub extends DurableObject<Env> {
       for (const maintenance of maintenances) {
         const expiresAt = maintenanceExpiresAt(maintenance);
         if (expiresAt !== undefined && expiresAt < (now - HISTORY_RETENTION_SECONDS) * 1000) {
+          this.revision = crypto.randomUUID();
           this.sql.exec('DELETE FROM maintenances WHERE id = ?', maintenance.id);
         }
       }
@@ -352,6 +367,7 @@ export class MonitorHub extends DurableObject<Env> {
             }),
           ),
         ),
+        startedMs ?? now * 1000,
       );
       const alerts = policy
         ? this.alerts.decide(
@@ -376,12 +392,13 @@ export class MonitorHub extends DurableObject<Env> {
         const reported = reports.get(alert.monitorId);
         return reported ? { ...alert, reported } : alert;
       });
+      const changes = [
+        ...pendingCallbacks,
+        ...(own?.batches.flatMap((batch) => batch.updates) ?? []),
+        ...updates,
+      ];
       return {
-        updates: [
-          ...pendingCallbacks,
-          ...(own?.batches.flatMap((batch) => batch.updates) ?? []),
-          ...updates,
-        ],
+        ...(callbacks ? claimCallbacks(this.sql, run, now, changes) : { updates: changes }),
         alerts: [...currentHandback(open), ...operatorAlerts, ...warningAlerts],
       };
     });
@@ -396,17 +413,20 @@ export class MonitorHub extends DurableObject<Env> {
     subscribers: boolean,
     page: RecordPage,
     monitors: Monitor[],
+    startedMs?: number,
+    callbacks = false,
   ): (RecordReply & { run: number }) | null {
     return this.sql.transaction(() => {
       const snapshot = new RunReservations(this.sql);
       const { last } = snapshot;
       const reservation = snapshot.reservations.get(token) ?? { state: ReservationState.Absent };
-      if (reservation.state === ReservationState.Consumed || (last && now < Number(last.value)))
+      if (reservation.state === ReservationState.Consumed || snapshot.stale(now, startedMs))
         return null;
       const own = reservation.state === ReservationState.Reserved ? reservation : undefined;
       if (
         own &&
         (own.now !== now ||
+          own.startedMs !== startedMs ||
           own.batches.length >= MAX_EARLY_RECORDS ||
           own.batches.some((batch) => batch.id === id))
       )
@@ -426,7 +446,7 @@ export class MonitorHub extends DurableObject<Env> {
           )
           .map(({ id }) => id),
       );
-      const excluded = snapshot.newerMonitors(now, token);
+      const excluded = snapshot.newerMonitors(now, token, startedMs);
       for (const batch of own?.batches ?? [])
         for (const monitorId of batch.applied) excluded.add(monitorId);
       const selected = new Map<string, { monitor: MonitorTarget; result: CheckResult }>();
@@ -500,11 +520,18 @@ export class MonitorHub extends DurableObject<Env> {
         this.storeSubscriberSettings(settings, page, now);
         this.enqueueAlerts(alerts, updates, open, monitors, now, run, policy);
       }
+      if (callbacks) enqueueCallbacks(this.sql, updates, now);
       snapshot.write(token, reservation, {
         type: 'recordEarly',
         now,
+        ...(startedMs !== undefined && { startedMs }),
         run,
-        batch: { id, applied, alerts, updates },
+        batch: {
+          id,
+          applied,
+          alerts,
+          updates: callbacks ? updates.filter((update) => update.changeType === 'none') : updates,
+        },
       });
       snapshot.save(Math.max(last?.runs ?? 0, run));
       return { run, updates, alerts };
@@ -680,11 +707,14 @@ export class MonitorHub extends DurableObject<Env> {
     );
   }
 
-  confirmAlerts(outcomes: AlertOutcome[]): void {
-    this.sql.transaction(() => this.alerts.record(outcomes));
+  confirmAlerts(outcomes: AlertOutcome[], callbackClaim?: number): void {
+    this.sql.transaction(() => {
+      this.alerts.record(outcomes);
+      if (callbackClaim !== undefined) confirmCallbacks(this.sql, callbackClaim);
+    });
   }
 
-  /** Records a job's ping. Its status changes at the next check run. */
+  /** Pings update the live phase. Only check runs change incidents and misses. */
   ping(
     monitor: HeartbeatMonitor,
     kind: PingKind,
@@ -707,9 +737,7 @@ export class MonitorHub extends DurableObject<Env> {
         exitCode,
       );
       const heartbeat: HeartbeatState = {
-        ...signal,
-        status: stored?.status ?? 'pending',
-        ...(stored?.deadline !== undefined && { deadline: stored.deadline }),
+        ...evaluateHeartbeat(monitor, signal, now).heartbeat,
         ...(stored?.misses && { misses: stored.misses }),
       };
       this.writeHeartbeat(monitor.id, JSON.stringify(heartbeat));
@@ -726,6 +754,7 @@ export class MonitorHub extends DurableObject<Env> {
   }
 
   ackIncident(monitorId: string, by: string): boolean {
+    this.revision = crypto.randomUUID();
     return this.incidents.ack(monitorId, by, Math.floor(Date.now() / 1000));
   }
 
@@ -776,6 +805,7 @@ export class MonitorHub extends DurableObject<Env> {
 
   /** False, and nothing stored, when the id is new and the hub already holds MAX_MAINTENANCES. */
   putMaintenance(maintenance: Maintenance): boolean {
+    this.revision = crypto.randomUUID();
     const [existing] = this.sql.exec('SELECT 1 FROM maintenances WHERE id = ?', maintenance.id);
     if (!existing) {
       const [row] = this.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM maintenances');
@@ -791,6 +821,7 @@ export class MonitorHub extends DurableObject<Env> {
   }
 
   deleteMaintenance(id: string): boolean {
+    this.revision = crypto.randomUUID();
     const [row] = this.sql.exec<{ id: string }>(
       'DELETE FROM maintenances WHERE id = ? RETURNING id',
       id,
@@ -807,6 +838,7 @@ export class MonitorHub extends DurableObject<Env> {
   }
 
   putAnnouncement(announcement: Announcement): boolean {
+    this.revision = crypto.randomUUID();
     const [existing] = this.sql.exec<{ data: string }>(
       'SELECT data FROM announcements WHERE id = ?',
       announcement.id,
@@ -839,6 +871,7 @@ export class MonitorHub extends DurableObject<Env> {
   appendAnnouncementUpdate(
     id: string,
     input: unknown,
+    edit?: { expected: number; fields: Announcement },
   ): { announcement: Announcement } | { status: 400 | 404 | 409; error: string } {
     const [row] = this.sql.exec<{ data: string }>(
       'SELECT data FROM announcements WHERE id = ?',
@@ -846,35 +879,47 @@ export class MonitorHub extends DurableObject<Env> {
     );
     const current = row && toStoredAnnouncement(parseJson(row.data), { capped: false });
     if (!current) return { status: 404, error: 'Announcement not found' };
-    if ((current.updates?.length ?? 0) >= MAX_ANNOUNCEMENT_UPDATES)
-      return {
-        status: 409,
-        error: `Updates must contain at most ${MAX_ANNOUNCEMENT_UPDATES} entries`,
-      };
-    if (!isJsonObject(input)) return { status: 400, error: 'Invalid update' };
-    const now = Date.now();
+    if (edit && current.updatedAt !== edit.expected)
+      return { status: 409, error: 'Announcement changed. Reload before saving.' };
+    const fields = edit?.fields ?? current;
+    if (current.kind === 'incident' && fields.kind !== 'incident')
+      return { status: 400, error: 'Cannot remove incident history' };
+    const updates = [...(current.updates ?? [])];
+    const now = Math.max(Date.now(), current.updatedAt + 1);
+    if (!edit || input !== undefined) {
+      if (updates.length >= MAX_ANNOUNCEMENT_UPDATES)
+        return {
+          status: 409,
+          error: `Updates must contain at most ${MAX_ANNOUNCEMENT_UPDATES} entries`,
+        };
+      if (!isJsonObject(input)) return { status: 400, error: 'Invalid update' };
+    }
     const result = normalizeAnnouncement({
-      ...current,
-      updates: [
-        ...(current.updates ?? []),
-        {
-          status: input.status,
-          body: input.body,
-          by: input.by,
-          at: new Date(now).toISOString(),
-        },
-      ],
+      ...fields,
+      updates: isJsonObject(input)
+        ? [
+            ...updates,
+            {
+              status: input.status,
+              body: input.body,
+              by: input.by,
+              at: new Date(now).toISOString(),
+            },
+          ]
+        : current.updates,
     });
     if ('error' in result) return { status: 400, error: result.error };
-    const announcement = { ...current, ...result.value, updatedAt: now };
+    const announcement = { ...result.value, id, createdAt: current.createdAt, updatedAt: now };
     const data = JSON.stringify(announcement);
     if (utf8Bytes(id) + utf8Bytes(data) > ROW_BYTES)
       return { status: 400, error: 'Announcement exceeds the row size limit' };
+    this.revision = crypto.randomUUID();
     this.sql.exec('UPDATE announcements SET data = ? WHERE id = ?', data, id);
     return { announcement };
   }
 
   deleteAnnouncement(id: string): boolean {
+    this.revision = crypto.randomUUID();
     const [row] = this.sql.exec<{ id: string }>(
       'DELETE FROM announcements WHERE id = ? RETURNING id',
       id,

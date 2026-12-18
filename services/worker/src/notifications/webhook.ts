@@ -12,6 +12,7 @@ import {
   toHeaders,
 } from '@flarewatch/shared';
 import type { AlertKind } from '../hub/alerts';
+import { parseJson } from '../hub/sql';
 import { getTemplate } from './templates';
 import type { TemplateContext } from './templates/types';
 import { singleLine } from './templates/format';
@@ -32,6 +33,8 @@ function createDateFormatter(timeZone: string) {
 }
 
 export interface NotificationContext {
+  deliveryId?: string;
+  downAt?: number;
   monitor: Monitor;
   kind: AlertKind | 'summary';
   incidentStartTime: number;
@@ -145,6 +148,12 @@ export function summaryContext(contexts: NotificationContext[]): NotificationCon
       target: '',
     },
     kind: 'summary',
+    deliveryId: JSON.stringify(
+      contexts.map(
+        (ctx) =>
+          ctx.deliveryId ?? [ctx.monitor.id, ctx.kind, ctx.incidentStartTime, ctx.currentTime],
+      ),
+    ),
     incidentStartTime: currentTime,
     currentTime,
     downtimeSeconds: 0,
@@ -254,18 +263,31 @@ export function routes(channel: { monitors?: string[] }, monitorId: string): boo
   return channel.monitors === undefined || channel.monitors.includes(monitorId);
 }
 
+// A synchronous fingerprint keeps a summary in the same dispatch order as single alerts.
+function deliveryKey(id: string): string {
+  let hash = 14695981039346656037n;
+  for (const byte of new TextEncoder().encode(id))
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 1099511628211n);
+  return 'fw-' + hash.toString(16);
+}
+
 export class WebhookNotifier {
   constructor(
     private config: WebhookConfig,
     private readonly fetcher: Fetcher = fetchWithTimeout,
   ) {}
 
-  async send(ctx: NotificationContext, message: string, only?: Webhook): Promise<WebhookResult[]> {
+  async send(
+    ctx: NotificationContext,
+    message: string,
+    only?: Webhook,
+    reserveRetry?: () => boolean,
+  ): Promise<WebhookResult[]> {
     const configs = only ? [only] : Array.isArray(this.config) ? this.config : [this.config];
     return Promise.all(
       configs
         .filter((webhook) => routes(webhook, ctx.monitor.id))
-        .map((webhook) => this.sendSingle(webhook, ctx, message)),
+        .map((webhook) => this.sendSingle(webhook, ctx, message, reserveRetry)),
     );
   }
 
@@ -278,6 +300,7 @@ export class WebhookNotifier {
     webhook: Webhook,
     ctx: NotificationContext,
     message: string,
+    reserveRetry: () => boolean = () => true,
   ): Promise<WebhookResult> {
     const {
       url,
@@ -292,8 +315,33 @@ export class WebhookNotifier {
     try {
       let requestInit: RequestInit;
 
+      const key =
+        ctx.deliveryId &&
+        deliveryKey(
+          JSON.stringify([
+            ctx.deliveryId,
+            Array.isArray(this.config) ? this.config.indexOf(webhook) : 0,
+            template,
+            webhook.options?.from,
+            webhook.options?.to,
+          ]),
+        );
       if (template) {
-        const templateCtx = buildTemplateContext(ctx, webhook);
+        const templateCtx = buildTemplateContext(
+          template === 'resend' && ctx.downAt !== undefined
+            ? {
+                ...ctx,
+                currentTime: ctx.downAt,
+                downtimeSeconds: ctx.downAt - ctx.incidentStartTime,
+              }
+            : ctx,
+          webhook,
+        );
+        if (key)
+          templateCtx.deliveryKey =
+            ctx.kind === 'summary' || ctx.kind === 'expiry'
+              ? key
+              : `${templateCtx.incidentKey}-${ctx.kind === 'recovered' ? 'up' : 'down'}-${new Date((ctx.downAt ?? ctx.currentTime) * 1000).toISOString()}~${key}`;
         const output = getTemplate(template)(templateCtx);
 
         const requestHeaders = toHeaders(headers);
@@ -329,17 +377,42 @@ export class WebhookNotifier {
         }
       }
 
+      const requestHeaders = new Headers(requestInit.headers);
+      const generatedKey = !requestHeaders.has('Idempotency-Key') && key;
+      if (generatedKey) requestHeaders.set('Idempotency-Key', generatedKey);
       // The host only: a webhook URL often carries its secret (Telegram, Slack, Discord).
       log.info('Sending', { host: new URL(finalUrl).host });
 
-      const response = await this.fetcher(finalUrl, {
-        ...requestInit,
-        timeout,
-        redirect: 'manual',
-      });
-
+      const send = async (headers: Headers) => {
+        const response = await this.fetcher(finalUrl, {
+          ...requestInit,
+          headers,
+          timeout,
+          redirect: 'manual',
+        });
+        return { response, raw: response.ok ? '' : await readTextUpTo(response, 4096) };
+      };
+      let { response, raw } = await send(requestHeaders);
+      if (
+        template === 'resend' &&
+        ctx.kind === 'down' &&
+        generatedKey &&
+        response.status === 409 &&
+        typeof requestInit.body === 'string'
+      ) {
+        const conflict = parseJson(raw);
+        if (
+          isJsonObject(conflict) &&
+          conflict.name === 'invalid_idempotent_request' &&
+          reserveRetry()
+        ) {
+          const retryHeaders = new Headers(requestHeaders);
+          retryHeaders.set('Idempotency-Key', `${generatedKey}-${deliveryKey(requestInit.body)}`);
+          ({ response, raw } = await send(retryHeaders));
+        }
+      }
       if (!response.ok) {
-        const body = redact(await readTextUpTo(response, 4096), webhook, finalUrl);
+        const body = redact(raw, webhook, finalUrl);
         log.info('Failed', { status: response.status, body: body.slice(0, 200) });
         return {
           success: false,

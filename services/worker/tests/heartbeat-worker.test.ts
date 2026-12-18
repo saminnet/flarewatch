@@ -146,6 +146,7 @@ describe('heartbeat scheduled checks', () => {
     ]);
 
     job.ping('success', NOW + 71);
+    vi.setSystemTime(Date.now() + 1);
     sent.push(await runScheduled(job));
     const recoveredState = job.monitor();
     expect(recoveredState?.heartbeat?.status).toBe('up');

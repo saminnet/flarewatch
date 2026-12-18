@@ -111,15 +111,19 @@ FlareWatch can run on the Workers Free plan if your checks and traffic fit these
 | Limit                               | What uses it                                                       |
 | ----------------------------------- | ------------------------------------------------------------------ |
 | 100,000 Worker requests/day         | Page views, API calls and heartbeat pings.                         |
-| 100,000 Durable Object requests/day | Check runs, alert writes, uncached page and API reads, and pings.  |
+| 100,000 Durable Object requests/day | Check runs, alert writes, page and API reads, and pings.           |
 | 5 million rows read/day             | Check runs, incident and alert processing, and uncached hub reads. |
 | 100,000 rows written/day            | Check runs, incidents, alert outcomes, pings and edits.            |
 | 1,000 KV writes/day                 | Sign-ins.                                                          |
 | 5 cron triggers per account         | FlareWatch uses one.                                               |
 
-The minute cron schedules 1,440 runs a day, not 1,440 hub requests. A run with eligible failures can make extra hub writes to start alerts early. Row use depends on your monitors, outages and traffic. Check your Worker and Durable Object usage in the Cloudflare dashboard.
+The minute cron schedules 1,440 runs a day, not 1,440 hub requests. A run with eligible failures can make extra hub writes to start alerts early. Runs with callbacks reserve one extra subrequest to confirm queued changes. Row use depends on your monitors, outages and traffic. Check your Worker and Durable Object usage in the Cloudflare dashboard.
 
 A visitor view stays cached for up to 20 seconds in memory and, on a custom domain, in each Cloudflare location. A view fetched before the main page's next refresh window expires by the start of that window. If the next run is late, a view fetched after the window opens can still stay cached for 20 seconds. Public response-time charts use a separate 30-second cache. Signed-in monitor status reads bypass the visitor cache. On `workers.dev`, only the memory cache helps.
+
+Each server read of a cached visitor view checks the hub for operator edits. That costs one Durable Object request and a round trip, even on a hit. For example, 10,000 such reads use 10% of the daily free request limit. A matching revision needs no SQL reads or snapshot transfer. Concurrent reads in one isolate share the request. Link hovers and client navigation with fresh data add no request.
+
+If the check fails or an older hub sends no revision, the page can reuse the visitor view only until its original deadline. An edit in another location can stay hidden until then.
 
 See Cloudflare's [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/).
 
@@ -131,7 +135,7 @@ The status page samples `Visitor snapshot timing` logs. The source tells you whe
 
 ## Hub location
 
-Cloudflare creates the hub near whatever first talks to it, and it stays there. If that was a check run in Singapore, an uncached page view from Europe waits on a hub round trip.
+Cloudflare creates the hub near whatever first talks to it, and it stays there. If that was a check run in Singapore, a visitor view check from Europe waits on a hub round trip.
 
 To pick the region, set `hubLocation` in `packages/config/src/worker.ts` before your first deploy, for example `hubLocation: 'weur'` for western Europe. Choose the region closest to most of your visitors. Cloudflare treats it as a hint, not a promise. It has no effect on a hub that already exists. Leave it out to let Cloudflare choose.
 
@@ -166,8 +170,8 @@ Only use this procedure for a build that already reads `early:` rows but can't r
 
 1. Pause scheduled and manual checks. Block other writers and let in-flight calls finish. Turning off cron does not stop subscriber alarms. Let the mail queue drain before deploying the temporary build. Match outstanding deliveries against receiver logs. If you can't account for a send, stop and keep the current version. Waiting for markers to expire isn't proof of delivery.
 2. For the temporary build, set `main = "src/downgrade.ts"` and `crons = []` in `services/worker/wrangler.toml`. Keep the same Worker name and hub binding. Keep public routes, previews and `workers.dev` off. Deploy only the monitor Worker. Normal requests won't work during maintenance.
-3. From a trusted Worker with the private service binding, call `await env.MONITOR_WORKER.fetch('https://internal/prepare-downgrade', { method: 'POST' })` once. Only this call checks incident history. It refuses unfinished checks, queued subscriber mail and unconfirmed down alerts. It moves replay markers to separate rows and verifies the export in one transaction.
-4. Require a 204 response. If the call fails or you can't rule out new writes, stop and restore the current build. Otherwise deploy the separate-row reader before you resume checks. Restore the normal entry point and schedule. Leave migration 20 in place.
+3. From a trusted Worker with the private service binding, call `await env.MONITOR_WORKER.fetch('https://internal/prepare-downgrade', { method: 'POST' })` once. Only this call checks incident history. It refuses unfinished checks, pending callbacks, queued subscriber mail and unconfirmed down alerts or expiry warnings. It moves replay markers to separate rows and verifies the export in one transaction.
+4. Require a 204 response. If the call fails or you can't rule out new writes, stop and restore the current build. Otherwise deploy the separate-row reader before you resume checks. Restore the normal entry point and schedule. Leave migrations 20 and 21 in place.
 
 ### Conflicting early reservations
 

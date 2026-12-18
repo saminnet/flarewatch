@@ -20,8 +20,8 @@ it('replays an outbox row across failure, partial send, midnight, success and fi
   const events: OutboxEvent[] = [
     { type: 'batch built', batch },
     { type: 'batch failed' },
-    { type: 'recipient sent' },
-    { type: 'day changed', day: 1 },
+    { type: 'advance recipient' },
+    { type: 'reserve', day: 1, now: 86400 },
     { type: 'batch sent' },
     { type: 'row finished' },
   ];

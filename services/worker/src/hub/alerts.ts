@@ -1,4 +1,4 @@
-import { ExpiryReceiptState, stepExpiryReceipt } from './expiry-lifecycle';
+import { readExpiry, type ExpiryRow, stepExpiryReceipt } from './expiry-lifecycle';
 import { RecoveryState, stepRecovery, type Recovery } from './recovery-lifecycle';
 import { ErrorFollowUpState, stepErrorFollowUp, stepReminder } from './follow-up-lifecycle';
 import { DownAlertState, stepDownAlert } from './down-alert-lifecycle';
@@ -14,6 +14,7 @@ export interface IncidentAlert {
   state: DownAlertState;
   attempts: number;
   claimedAt: number | null;
+  downAt: number | null;
   /** Error-change alerts claimed and not refused since the incident last opened. */
   errorAlerts: number;
   /** An error change a run deferred, owed to the next run that can send it. */
@@ -28,12 +29,13 @@ export interface IncidentAlert {
 
 /** The alert columns, for the query that loads the open incidents. */
 export const ALERT_COLUMNS =
-  'alert, alert_attempts, alert_claimed_at, error_alerts, error_due, error_run, alert_run, reminders, subscriber_notified';
+  'alert, alert_attempts, down_at, alert_claimed_at, error_alerts, error_due, error_run, alert_run, reminders, subscriber_notified';
 
 export type AlertRow = {
   alert: DownAlertState;
   alert_attempts: number;
   alert_claimed_at: number | null;
+  down_at: number | null;
   error_alerts: number;
   error_due: number;
   error_run: number | null;
@@ -47,6 +49,7 @@ export function readAlert(row: AlertRow): IncidentAlert {
     state: row.alert,
     attempts: row.alert_attempts,
     claimedAt: row.alert_claimed_at,
+    downAt: row.down_at,
     errorAlerts: row.error_alerts,
     errorDue: row.error_due === 1,
     errorRun: row.error_run,
@@ -88,6 +91,7 @@ export interface Alert {
   alsoDown: string[];
   /** Recoveries only: when the outage ended. */
   at?: number;
+  downAt?: number;
   /** Reminders only: this one's number, counted from 1. */
   reminder?: number;
   /**
@@ -180,7 +184,11 @@ export class Alerts {
       if (change?.changeType === 'up') {
         // Closes an alert that went out, whatever blocks or maintenance say now.
         const closed = openBefore.get(monitor.id);
-        if (closed?.alert.state === 'sent') {
+        if (
+          closed &&
+          (closed.alert.state === 'sent' ||
+            (closed.alert.state === 'sending' && routesToWebhook(policy, monitor.id)))
+        ) {
           // A held recovery ended when the monitor came back up, not now.
           this.queueRecovery(
             monitor.id,
@@ -189,6 +197,7 @@ export class Alerts {
             change.incidentStartTime,
             closed.upSince ?? now,
             closed.incident.acked_by ?? null,
+            closed.alert.state,
           );
         }
         continue;
@@ -242,19 +251,14 @@ export class Alerts {
         )
           continue;
         // Claimed so an overlapping run skips it, until record hears how delivery went.
-        this.sql.exec(
-          'UPDATE incidents SET alert = ?, alert_claimed_at = ?, alert_run = ? WHERE id = ?',
-          down.next.state,
-          down.next.claimedAt,
-          down.next.run,
-          open.id,
-        );
+        this.saveClaim(open.id, down.next);
         alerts.push({
           monitorId: monitor.id,
           incident: open.id,
           reopenedAt: open.reopenedAt,
           run: runNumber,
           kind: 'down',
+          ...(open.alert.downAt != null && { downAt: open.alert.downAt }),
           incidentStartTime: start,
           error,
           alsoDown: monitors
@@ -307,6 +311,56 @@ export class Alerts {
     );
   }
 
+  private saveClaim(id: number, claim: ReturnType<typeof stepDownAlert>['next']) {
+    this.sql.exec(
+      'UPDATE incidents SET alert = ?, alert_claimed_at = ?, alert_run = ?, down_at = ? WHERE id = ?',
+      claim.state,
+      claim.claimedAt,
+      claim.run,
+      claim.downAt ?? null,
+      id,
+    );
+  }
+
+  private closedAlert(row: PendingRecoveryRow) {
+    return this.sql.exec<AlertRow>(
+      `SELECT ${ALERT_COLUMNS} FROM incidents WHERE id=? AND end_at IS NOT NULL AND reopened_at IS ?`,
+      row.incident,
+      row.reopened_at,
+    )[0];
+  }
+
+  private claimHistory(row: PendingRecoveryRow, now: number, run: number): boolean {
+    const closed = this.closedAlert(row);
+    if (!closed || closed.alert === DownAlertState.Failed) {
+      this.sql.exec('DELETE FROM pending_recoveries WHERE monitor_id = ?', row.monitor_id);
+      return false;
+    }
+    const claim = stepDownAlert(readAlert(closed), { type: 'closed', now, run });
+    if (claim.claim) this.saveClaim(row.incident, claim.next);
+    return claim.claim;
+  }
+
+  private recordHistory(
+    row: PendingRecoveryRow,
+    run: number,
+    type: 'delivered' | 'deferred' | 'refused',
+  ) {
+    const closed = this.closedAlert(row);
+    if (!closed) return;
+    const alert = readAlert(closed);
+    const { next } = stepDownAlert(alert, { type, run, kind: 'recovered' });
+    if (next === alert) return;
+    this.sql.exec(
+      'UPDATE incidents SET alert = ?, alert_attempts = ? WHERE id = ?',
+      next.state,
+      next.attempts,
+      row.incident,
+    );
+    if (next.state !== DownAlertState.Pending)
+      this.sql.exec('DELETE FROM pending_recoveries WHERE monitor_id = ?', row.monitor_id);
+  }
+
   /** One per monitor: a newer recovery replaces an older one that never went out. */
   private queueRecovery(
     monitorId: string,
@@ -315,16 +369,22 @@ export class Alerts {
     start: number,
     at: number,
     ackedBy: string | null,
+    delivery: 'sent' | 'sending' = 'sent',
   ): void {
+    const { next } = stepRecovery(
+      { state: RecoveryState.Absent },
+      { type: 'closed', incident, delivery },
+    );
     this.sql.exec(
-      `INSERT OR REPLACE INTO pending_recoveries (monitor_id, incident, reopened_at, start, at, acked_by)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO pending_recoveries (monitor_id, incident, reopened_at, start, at, acked_by, kind)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       monitorId,
       incident,
       reopenedAt,
       start,
       at,
       ackedBy,
+      next.state === RecoveryState.AwaitingDown ? 'down' : 'recovery',
     );
   }
 
@@ -346,7 +406,9 @@ export class Alerts {
       if (skipRecoveries?.has(row.monitor_id)) continue;
       const transition = stepRecovery(
         readRecovery(row),
-        !alerting.has(row.monitor_id) || openNow.has(row.monitor_id)
+        !alerting.has(row.monitor_id) ||
+          openNow.has(row.monitor_id) ||
+          (row.kind === 'down' && !routesToWebhook(policy, row.monitor_id))
           ? { type: 'cancelled' }
           : {
               type: 'eligible',
@@ -358,14 +420,18 @@ export class Alerts {
         this.sql.exec('DELETE FROM pending_recoveries WHERE monitor_id = ?', row.monitor_id);
         continue;
       }
-      if (transition.effect !== 'claim' || transition.next.state !== RecoveryState.Claimed)
-        continue;
-      this.sql.exec(
-        'UPDATE pending_recoveries SET claimed_run = ?, claimed_at = ? WHERE monitor_id = ?',
-        transition.next.run,
-        transition.next.at,
-        row.monitor_id,
-      );
+      if (transition.effect === 'check history') {
+        if (!this.claimHistory(row, now, runNumber)) continue;
+      } else {
+        if (transition.effect !== 'claim' || transition.next.state !== RecoveryState.Claimed)
+          continue;
+        this.sql.exec(
+          'UPDATE pending_recoveries SET claimed_run = ?, claimed_at = ? WHERE monitor_id = ?',
+          transition.next.run,
+          transition.next.at,
+          row.monitor_id,
+        );
+      }
       claimed.push(
         recoveryAlert(
           row.monitor_id,
@@ -384,7 +450,7 @@ export class Alerts {
   /**
    * Records how each alert's delivery went. A down alert no delivery channel accepted is
    * due again next run, until MAX_ALERT_ATTEMPTS failures; a deferred one is due
-   * again with no failure counted. A recovery goes once tried and waits for a
+   * again with no failure counted. An ordinary recovery goes once tried and waits for a
    * later run when deferred. A delivered outage that ended while its alert was
    * being sent queues its recovery for the next run.
    */
@@ -401,21 +467,12 @@ export class Alerts {
     } of outcomes) {
       const type = delivered ? 'delivered' : deferred ? 'deferred' : 'refused';
       if (kind === 'expiry' && expiryDate !== undefined) {
-        const [row] = this.sql.exec<{ run: number; retry_run: number | null }>(
-          'SELECT run, retry_run FROM expiry_alerts WHERE monitor_id = ? AND expiry_date = ?',
+        const [row] = this.sql.exec<ExpiryRow>(
+          'SELECT run, retry_run,lease_until FROM expiry_alerts WHERE monitor_id = ? AND expiry_date = ?',
           monitorId,
           expiryDate,
         );
-        const current = !row
-          ? ({ state: ExpiryReceiptState.Absent } as const)
-          : row.retry_run === null
-            ? ({ state: ExpiryReceiptState.Recorded, run: row.run } as const)
-            : ({
-                state: ExpiryReceiptState.RetryWaiting,
-                run: row.run,
-                retryRun: row.retry_run,
-              } as const);
-        const transition = stepExpiryReceipt(current, { type, run });
+        const transition = stepExpiryReceipt(readExpiry(row), { type, run });
         if (transition.effect === 'delete') {
           this.sql.exec(
             'DELETE FROM expiry_alerts WHERE monitor_id = ? AND expiry_date = ? AND run = ?',
@@ -423,10 +480,11 @@ export class Alerts {
             expiryDate,
             run,
           );
-        } else if (transition.effect === 'wait') {
+        } else if (transition.effect === 'wait' || transition.effect === 'accept') {
           this.sql.exec(
-            'UPDATE expiry_alerts SET retry_run = ? WHERE monitor_id = ? AND expiry_date = ? AND run = ?',
-            transition.next.retryRun,
+            'UPDATE expiry_alerts SET retry_run = ?, lease_until = ? WHERE monitor_id = ? AND expiry_date = ? AND run = ?',
+            transition.effect === 'wait' ? transition.next.retryRun : null,
+            transition.effect === 'accept' ? -1 : 0,
             monitorId,
             expiryDate,
             run,
@@ -439,7 +497,12 @@ export class Alerts {
           'SELECT * FROM pending_recoveries WHERE monitor_id = ?',
           monitorId,
         );
-        const transition = stepRecovery(row ? readRecovery(row) : { state: RecoveryState.Absent }, {
+        if (!row || row.incident !== incident || row.reopened_at !== reopenedAt) continue;
+        if (row.kind === 'down') {
+          this.recordHistory(row, run, type);
+          continue;
+        }
+        const transition = stepRecovery(readRecovery(row), {
           type: deferred ? 'deferred' : 'attempted',
           incident,
           run,
@@ -510,6 +573,7 @@ export class Alerts {
         );
         continue;
       }
+      if (row.monitor_id !== monitorId || row.reopened_at !== reopenedAt) continue;
       const { next } = stepDownAlert(alert, { type, run });
       if (next === alert) continue;
       this.sql.exec(
@@ -521,6 +585,17 @@ export class Alerts {
         run,
       );
       if (next.state === DownAlertState.Sent && row.end_at !== null) {
+        // Pre-upgrade claims have no down_at and did not queue a recovery on close.
+        if (
+          row.down_at !== null &&
+          !this.sql.exec(
+            "SELECT 1 FROM pending_recoveries WHERE monitor_id = ? AND incident = ? AND reopened_at IS ? AND kind = 'down'",
+            monitorId,
+            incident,
+            reopenedAt,
+          ).length
+        )
+          continue;
         this.queueRecovery(
           row.monitor_id,
           incident,
@@ -535,6 +610,7 @@ export class Alerts {
 }
 
 type PendingRecoveryRow = {
+  kind: 'down' | 'recovery';
   acked_by: string | null;
   monitor_id: string;
   incident: number;
@@ -546,6 +622,7 @@ type PendingRecoveryRow = {
 };
 
 function readRecovery(row: PendingRecoveryRow): Recovery {
+  if (row.kind === 'down') return { state: RecoveryState.AwaitingDown, incident: row.incident };
   return row.claimed_at === null
     ? { state: RecoveryState.Queued, incident: row.incident }
     : {

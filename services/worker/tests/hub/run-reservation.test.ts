@@ -100,7 +100,7 @@ it('keeps the replay marker through two same-second finals', () => {
   const { hub, early, final } = setup();
   final('first', [], now, healthy);
   const newer = [check('a', up(23)), healthy[1]!];
-  final('second', [], now, newer);
+  hub.record(now, newer, policy, false, {}, { token: 'second', released: [] }, now * 1000 + 1);
   expect(early('first')).toBeNull();
   expect(final('first')).toEqual({ updates: [], alerts: [] });
   expect(hub.view().monitors.a).toMatchObject({ status: 'up', latest: { ping: 23, time: now } });
@@ -337,6 +337,12 @@ it('returns a pending down callback before recovery and never hands back the sta
   ]);
   expect(final('late')).toEqual({ alerts: [], updates: [] });
   expect(hub.view().monitors.a?.status).toBe('up');
+  expect(() => hub.prepareReservationDowngrade()).toThrow('Unconfirmed alert delivery');
+  const retry = final(undefined, [], now + 120, healthy).alerts;
+  expect(retry).toMatchObject([
+    { kind: 'recovered', run: 3, at: now + 60, incidentStartTime: now },
+  ]);
+  hub.confirmAlerts(retry.map((alert) => ({ ...alert, delivered: true })));
   hub.prepareReservationDowngrade();
 });
 

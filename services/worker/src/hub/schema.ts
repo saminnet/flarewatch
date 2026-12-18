@@ -197,6 +197,13 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[][] = [
   ],
   ['ALTER TABLE expiry_alerts ADD COLUMN retry_run INTEGER'],
   [`ALTER TABLE meta ADD COLUMN markers TEXT NOT NULL DEFAULT '[]'`],
+  [
+    'ALTER TABLE meta ADD COLUMN started_ms INTEGER',
+    `CREATE TABLE callbacks (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)`,
+    "ALTER TABLE pending_recoveries ADD COLUMN kind TEXT NOT NULL DEFAULT 'recovery'",
+    'ALTER TABLE incidents ADD COLUMN down_at INTEGER',
+    'ALTER TABLE expiry_alerts ADD COLUMN lease_until INTEGER NOT NULL DEFAULT 0',
+  ],
 ];
 
 export function migrate(sql: Sql): void {

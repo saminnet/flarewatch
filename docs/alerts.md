@@ -105,11 +105,19 @@ A monitor that fails again within 15 minutes of recovering reopens the same outa
 
 If no channel accepts a down alert, FlareWatch tries again on later runs while the outage is still eligible. It stops after 10 failed attempts. A run that cannot attempt the alert within its request limit or deadline does not count as a try. A refused expiry warning waits 60 check runs, about an hour, before another attempt, and only retries while the certificate or domain stays inside its window.
 
-Recoveries, error changes and [reminders](monitors.md#reminders) do not retry after an attempt. A recovery or error change that the run could not attempt can wait for a later run. So can the recovery of an outage that ends while its down alert is still going out. FlareWatch drops a waiting recovery if the monitor goes down again first, stops alerting, or loses all its channels. An outage sends at most 5 error changes, and 5 more each time it reopens. An error change that no channel accepts doesn't count toward the 5.
+If a run stops before confirming a down alert or expiry warning, another run can take over after 20 minutes. If the monitor has recovered by then, FlareWatch sends one recovery instead of saying the monitor is down. It uses the original start and end times. This message takes the place of the missing down alert and shares its retry limit.
+
+A receiver can accept a request just before the run stops. Each webhook entry gets its own `Idempotency-Key` unless you supply one. Matrix retries reuse the transaction ID. Receivers that ignore the key can act twice. Reordering entries or regrouping alerts into a summary can change the key and repeat a notification. Email bindings cannot deduplicate operator alerts.
+
+If Resend reports that a down alert's key belongs to a different message (`409 invalid_idempotent_request`), FlareWatch retries once if the run has time and a spare request. The retry gets a new key. After an interruption, the same message gets the same retry key. You can get both emails if Resend accepted the first one. FlareWatch never counts a conflict as acceptance or replaces a key you supply.
+
+FlareWatch confirms operator alerts before it calls your callbacks. It queues status and error changes in order and confirms them after the calls finish. A crash can replay earlier calls in the batch, so make callbacks safe to repeat. Routine checks of a monitor that's still down call `onIncident` without queuing a retry. FlareWatch logs a thrown callback error and continues.
+
+Ordinary recoveries, error changes and [reminders](monitors.md#reminders) do not retry after an attempt. A recovery or error change that the run could not attempt can wait for a later run. So can the recovery of an outage that ends while its down alert is still going out. FlareWatch drops a waiting recovery if the monitor goes down again first, stops alerting, or loses all its channels. An outage sends at most 5 error changes, and 5 more each time it reopens. An error change that no channel accepts doesn't count toward the 5.
 
 Acknowledging an open incident stops its reminders. Its recovery alert names the responder, using the signed-in provider's name or `operator` for a password sign-in. Every notification template includes this name.
 
-A recovery alert only follows a down alert that went out. If you remove every channel while a monitor is down, its recovery goes unannounced.
+Except for the interrupted delivery above, a recovery alert only follows a down alert that went out. If you remove every channel while a monitor is down, its recovery goes unannounced.
 
 ## Cloudflare Email
 

@@ -6,13 +6,16 @@ const batchSchema = z.object({
   body: z.string(),
   lastId: z.number(),
   size: z.number(),
-  preparedAt: z.number(),
+  // Null means the provider cannot have accepted this body. A timestamp starts the retry window.
+  preparedAt: z.nullable(z.number()),
+  key: z.optional(z.string()),
   day: z.number(),
 });
 type Batch = z.infer<typeof batchSchema>;
 
 export enum OutboxStatus {
   Waiting = 'waiting',
+  Prepared = 'prepared',
   Sending = 'sending',
   Finished = 'finished',
 }
@@ -21,17 +24,22 @@ type Cursor = { sentTo: number; batchIndex: number; attempts: number };
 export type OutboxState = Cursor &
   (
     | { status: OutboxStatus.Waiting; batch: null }
-    | { status: OutboxStatus.Sending; batch: Batch }
+    | { status: OutboxStatus.Prepared | OutboxStatus.Sending; batch: Batch }
     | { status: OutboxStatus.Finished; batch: null }
   );
 export type OutboxEvent =
   | { type: 'batch built'; batch: Batch }
-  | { type: 'recipient sent' }
-  | { type: 'day changed'; day: number }
+  | { type: 'advance recipient' }
+  | { type: 'recipients changed'; body: string; size: number; key: string }
+  | { type: 'reserve'; day: number; now: number }
   | { type: 'batch sent' }
-  | { type: 'batch deferred'; until: number }
+  | { type: 'batch deferred'; previous: number | null }
   | { type: 'batch failed' }
   | { type: 'row finished' };
+
+function batchStatus(batch: Batch) {
+  return batch.preparedAt === null ? OutboxStatus.Prepared : OutboxStatus.Sending;
+}
 
 export function stepOutbox(state: OutboxState, event: OutboxEvent): OutboxState {
   if (state.status === OutboxStatus.Finished) return state;
@@ -40,24 +48,49 @@ export function stepOutbox(state: OutboxState, event: OutboxEvent): OutboxState 
       return { ...state, status: OutboxStatus.Finished, batch: null };
     case 'batch built':
       return state.status === OutboxStatus.Waiting
-        ? { ...state, status: OutboxStatus.Sending, batch: event.batch }
+        ? { ...state, status: batchStatus(event.batch), batch: event.batch }
         : state;
-    case 'recipient sent':
-      return state.status === OutboxStatus.Sending
+    case 'advance recipient':
+      return state.batch
         ? {
             ...state,
             batch: { ...state.batch, sent: state.batch.sent + 1 },
           }
         : state;
-    case 'day changed':
-      return state.status === OutboxStatus.Sending
-        ? { ...state, batch: { ...state.batch, day: event.day } }
+    case 'recipients changed':
+      return state.batch
+        ? {
+            ...state,
+            status: OutboxStatus.Prepared,
+            attempts: 0,
+            batch: {
+              ...state.batch,
+              body: event.body,
+              key: event.key,
+              size: event.size,
+              sent: 0,
+              preparedAt: null,
+            },
+          }
+        : state;
+    case 'reserve':
+      return state.batch
+        ? {
+            ...state,
+            status: OutboxStatus.Sending,
+            batch: {
+              ...state.batch,
+              day: event.day,
+              preparedAt: state.batch.preparedAt ?? event.now,
+            },
+          }
         : state;
     case 'batch deferred':
       return state.status === OutboxStatus.Sending
         ? {
             ...state,
-            batch: { ...state.batch, preparedAt: event.until },
+            status: event.previous === null ? OutboxStatus.Prepared : OutboxStatus.Sending,
+            batch: { ...state.batch, preparedAt: event.previous },
             attempts: state.attempts + 1,
           }
         : state;
@@ -66,7 +99,7 @@ export function stepOutbox(state: OutboxState, event: OutboxEvent): OutboxState 
         ? { ...state, attempts: state.attempts + 1 }
         : state;
     case 'batch sent':
-      return state.status === OutboxStatus.Sending
+      return state.batch
         ? {
             status: OutboxStatus.Waiting,
             sentTo: state.batch.lastId,
@@ -91,9 +124,9 @@ export type OutboxColumns = {
 
 export function readOutbox(row: OutboxColumns): OutboxState {
   const cursor = { sentTo: row.sent_to, batchIndex: row.batch_index, attempts: row.attempts };
-  return row.batch === null
-    ? { ...cursor, status: OutboxStatus.Waiting, batch: null }
-    : { ...cursor, status: OutboxStatus.Sending, batch: batchSchema.parse(parseJson(row.batch)) };
+  if (row.batch === null) return { ...cursor, status: OutboxStatus.Waiting, batch: null };
+  const batch = batchSchema.parse(parseJson(row.batch));
+  return { ...cursor, status: batchStatus(batch), batch };
 }
 
 export function outboxColumns(state: OutboxState): OutboxColumns {

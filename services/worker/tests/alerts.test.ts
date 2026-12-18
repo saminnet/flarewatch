@@ -134,8 +134,8 @@ function deployment(
     restart() {
       hub = createHub(db).hub;
     },
-    async run(at: number) {
-      vi.setSystemTime(at * 1000);
+    async run(at: number, ms = 0) {
+      vi.setSystemTime(at * 1000 + ms);
       await runChecks(
         {
           MONITOR_HUB: hubNamespace(hub),
@@ -496,7 +496,7 @@ describe('alert state', () => {
     await d.run(T + 260);
     await d.run(T + 1160);
     d.down('api');
-    await d.run(T + 1160);
+    await d.run(T + 1160, 1);
     await d.run(T + 1220);
     expect(d.alerts()).toEqual([]);
 
@@ -747,7 +747,7 @@ describe('alert state', () => {
     const d = deployment([pull('gateway'), pull('app', ['gateway'])]);
     d.down('app');
     await d.run(T);
-    await d.run(T);
+    await d.run(T, 1);
 
     expect(d.alerts()).toEqual(['app down']);
   });
@@ -837,7 +837,7 @@ describe('alert messages', () => {
     d.down('api');
     await d.run(T);
     d.up('api');
-    await d.run(T);
+    await d.run(T, 1);
 
     expect(d.requests().map((init) => init?.body)).toEqual([
       '🔴 Api is down\nDetected at 1/15, 12:00\nReason: Unavailable',

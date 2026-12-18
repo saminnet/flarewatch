@@ -483,9 +483,11 @@ describe('worker', () => {
       expect((await runNotifying(env)).map(({ label }) => label)).toEqual(['down']);
 
       failure = 'refused';
+      vi.setSystemTime(Date.now() + 1);
       expect((await runNotifying(env)).map(({ label }) => label)).toEqual([]);
 
       failure = 'up';
+      vi.setSystemTime(Date.now() + 1);
       expect((await runNotifying(env)).map(({ label }) => label)).toEqual(['up']);
     });
   });

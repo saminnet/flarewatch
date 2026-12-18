@@ -84,14 +84,18 @@ it('uses the stored recovery owner and writes nothing after its claim is release
   expect(confirm(current, true)).toBe(0);
 });
 
-it('writes nothing for delivered, repeated or absent expiry receipts', () => {
+it('writes one acceptance and ignores repeated or conflicting expiry receipts', () => {
   const { record, confirm } = setup();
   const warning = record(1000, undefined, 2000000);
   expect(warning).toMatchObject([{ kind: 'expiry' }]);
+  expect(confirm(warning, true)).toBe(1);
   expect(confirm(warning, true)).toBe(0);
-  expect(confirm(warning)).toBe(1);
-  expect(confirm(warning)).toBe(0);
-  expect(confirm(warning, false, true)).toBe(1);
   expect(confirm(warning)).toBe(0);
   expect(confirm(warning, false, true)).toBe(0);
+  const deferred = record(1060, undefined, 3000000);
+  expect(confirm(deferred, false, true)).toBe(1);
+  expect(confirm(deferred, false, true)).toBe(0);
+  const refused = record(1120, undefined, 4000000);
+  expect(confirm(refused)).toBe(1);
+  expect(confirm(refused)).toBe(0);
 });

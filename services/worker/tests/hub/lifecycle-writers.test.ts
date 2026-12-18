@@ -6,6 +6,7 @@ const SOURCE = join(import.meta.dirname, '../../src');
 const MIGRATIONS = 'hub/schema.ts';
 
 const LIFECYCLE_TABLES = new Set([
+  'callbacks',
   'incidents',
   'monitors',
   'pending_recoveries',
@@ -19,6 +20,8 @@ const LIFECYCLE_TABLES = new Set([
  * the write must take its value from the machine's step function. See docs/adr/0003.
  */
 const WRITERS = {
+  'callbacks.data': ['hub/callbacks.ts'],
+  'expiry_alerts.lease_until': ['hub/alerts.ts', 'hub/monitor-hub.ts'],
   'expiry_alerts.expiry_date': ['hub/monitor-hub.ts'],
   'expiry_alerts.monitor_id': ['hub/monitor-hub.ts'],
   'expiry_alerts.retry_run': ['hub/alerts.ts', 'hub/monitor-hub.ts'],
@@ -28,6 +31,7 @@ const WRITERS = {
   'incidents.alert': ['hub/alerts.ts', 'hub/incidents.ts'],
   'incidents.alert_attempts': ['hub/alerts.ts', 'hub/incidents.ts'],
   'incidents.alert_claimed_at': ['hub/alerts.ts', 'hub/incidents.ts'],
+  'incidents.down_at': ['hub/alerts.ts', 'hub/incidents.ts'],
   'incidents.alert_run': ['hub/alerts.ts', 'hub/incidents.ts'],
   'incidents.end_at': ['hub/incidents.ts'],
   'incidents.error_alerts': ['hub/alerts.ts', 'hub/incidents.ts'],
@@ -48,6 +52,7 @@ const WRITERS = {
   'monitors.id': ['hub/monitor-hub.ts'],
   'monitors.started_at': ['hub/monitor-hub.ts'],
   'monitors.warning': ['hub/monitor-hub.ts'],
+  'pending_recoveries.kind': ['hub/alerts.ts'],
   'pending_recoveries.acked_by': ['hub/alerts.ts'],
   'pending_recoveries.at': ['hub/alerts.ts'],
   'pending_recoveries.claimed_at': ['hub/alerts.ts'],

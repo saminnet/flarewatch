@@ -20,15 +20,21 @@ export interface EarlyBatch {
 
 type Reservation =
   | { state: ReservationState.Absent }
-  | { state: ReservationState.Reserved; now: number; run: number; batches: EarlyBatch[] }
+  | {
+      state: ReservationState.Reserved;
+      now: number;
+      startedMs?: number;
+      run: number;
+      batches: EarlyBatch[];
+    }
   | { state: ReservationState.Consumed; now: number };
 
 type Event =
   | { type: 'takeCallbacks' }
-  | { type: 'recordEarly'; now: number; run: number; batch: EarlyBatch }
+  | { type: 'recordEarly'; now: number; startedMs?: number; run: number; batch: EarlyBatch }
   | { type: 'record'; now: number };
 
-const isDown = (update: IncidentUpdate) => update.changeType === 'down';
+const isChange = (update: IncidentUpdate) => update.changeType !== 'none';
 
 function step(reservation: Reservation, event: Event): Reservation {
   switch (event.type) {
@@ -38,7 +44,7 @@ function step(reservation: Reservation, event: Event): Reservation {
         ...reservation,
         batches: reservation.batches.map((batch) => ({
           ...batch,
-          updates: batch.updates.filter((update) => !isDown(update)),
+          updates: batch.updates.filter((update) => !isChange(update)),
         })),
       };
     case 'recordEarly':
@@ -49,6 +55,7 @@ function step(reservation: Reservation, event: Event): Reservation {
         state: ReservationState.Reserved,
         now: event.now,
         run: event.run,
+        ...(event.startedMs !== undefined && { startedMs: event.startedMs }),
         batches: [event.batch],
       };
     case 'record':
@@ -66,7 +73,14 @@ const PREFIX = 'early:';
 const TTL_SECONDS = 3600;
 
 const INLINE_BYTES = 8192;
-type Meta = { key: string; value: string; runs: number; latest: string; markers: string };
+type Meta = {
+  key: string;
+  value: string;
+  runs: number;
+  latest: string;
+  markers: string;
+  started_ms: number | null;
+};
 
 function orderedJson(row: Reservation): string {
   return JSON.stringify(row, (_, value: unknown) =>
@@ -93,7 +107,7 @@ export class RunReservations {
 
   constructor(private readonly sql: Sql) {
     const rows = sql.exec<Meta>(
-      "SELECT key, value, runs, latest, markers FROM meta WHERE key BETWEEN 'early:' AND 'last_update'",
+      "SELECT key, value, runs, latest, markers, started_ms FROM meta WHERE key BETWEEN 'early:' AND 'last_update'",
     );
     this.last = rows.find(({ key }) => key === 'last_update');
     // SAFETY: this module owns both formats and writes the same step result to each.
@@ -127,8 +141,13 @@ export class RunReservations {
         [...snapshot.reservations.values()].some((row) => row.state !== ReservationState.Consumed)
       )
         throw new Error('Unfinished early check');
+      if (sql.exec('SELECT 1 FROM callbacks LIMIT 1').length) throw new Error('Pending callbacks');
       if (sql.exec('SELECT 1 FROM subscriber_outbox LIMIT 1').length)
         throw new Error('Pending subscriber mail');
+      if (sql.exec('SELECT 1 FROM expiry_alerts WHERE lease_until > 0 LIMIT 1').length)
+        throw new Error('Unconfirmed expiry delivery');
+      if (sql.exec("SELECT 1 FROM pending_recoveries WHERE kind='down' LIMIT 1").length)
+        throw new Error('Unconfirmed alert delivery');
       // An incident can close before its down alert is confirmed.
       let after = 0;
       for (;;) {
@@ -161,7 +180,7 @@ export class RunReservations {
         row.now <= now - TTL_SECONDS
       )
         continue;
-      const updates = row.batches.flatMap((batch) => batch.updates.filter(isDown));
+      const updates = row.batches.flatMap((batch) => batch.updates.filter(isChange));
       if (!updates.length) continue;
       for (const update of updates) pending.push({ ...update, checkedAt: row.now });
       this.write(token, row, { type: 'takeCallbacks' });
@@ -169,10 +188,24 @@ export class RunReservations {
     return pending.sort((a, b) => a.checkedAt - b.checkedAt);
   }
 
-  newerMonitors(now: number, token?: string): Set<string> {
+  stale(now: number, startedMs?: number) {
+    if (!this.last) return false;
+    const time = Number(this.last.value);
+    return (
+      now < time ||
+      (now === time && (startedMs ?? now * 1000) <= (this.last.started_ms ?? time * 1000))
+    );
+  }
+
+  newerMonitors(now: number, token?: string, startedMs?: number): Set<string> {
     const newer = new Set<string>();
     for (const [otherToken, row] of this.reservations) {
-      if (otherToken !== token && row.state === ReservationState.Reserved && row.now > now) {
+      if (
+        otherToken !== token &&
+        row.state === ReservationState.Reserved &&
+        (row.now > now ||
+          (row.now === now && (row.startedMs ?? now * 1000) >= (startedMs ?? now * 1000)))
+      ) {
         for (const batch of row.batches) for (const id of batch.applied) newer.add(id);
       }
     }
@@ -192,6 +225,7 @@ export class RunReservations {
     runs = this.last?.runs ?? 0,
     value = this.last?.value ?? '0',
     latest = this.last?.latest ?? '{}',
+    startedMs = this.last?.started_ms ?? null,
   ): void {
     // Reserve room for the key, timestamp, integer and SQLite record header.
     const limit = this.inline.size
@@ -215,17 +249,19 @@ export class RunReservations {
       runs === this.last.runs &&
       value === this.last.value &&
       latest === this.last.latest &&
+      startedMs === this.last.started_ms &&
       markers === this.last.markers
     )
       return;
     this.sql.exec(
-      `INSERT INTO meta (key, value, runs, latest, markers) VALUES ('last_update', ?, ?, ?, ?)
+      `INSERT INTO meta (key, value, runs, latest, markers,started_ms) VALUES ('last_update', ?, ?, ?, ?,?)
        ON CONFLICT (key) DO UPDATE SET value = excluded.value, runs = excluded.runs,
-         latest = excluded.latest, markers = excluded.markers`,
+         latest = excluded.latest, markers = excluded.markers,started_ms=excluded.started_ms`,
       value,
       runs,
       latest,
       markers,
+      startedMs,
     );
   }
 

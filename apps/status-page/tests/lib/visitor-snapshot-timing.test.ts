@@ -29,9 +29,13 @@ it('samples hub, isolate and location reads without extending cache deadlines or
       },
     },
   });
-  stubMonitorWorker(async (input) => {
+  stubMonitorWorker(async (input, init) => {
+    if (new Headers(init?.headers).get('X-FlareWatch-Revision') === 'v1') {
+      io.push('validate');
+      return new Response(null, { status: 204 });
+    }
     io.push(input);
-    return Response.json(view);
+    return Response.json(view, { headers: { 'X-FlareWatch-Revision': 'v1' } });
   });
 
   vi.resetModules();
@@ -53,7 +57,9 @@ it('samples hub, isolate and location reads without extending cache deadlines or
     'cache read',
     'https://internal/view',
     'cache write',
+    'validate',
     'cache read',
+    'validate',
     'cache read',
     'https://internal/view',
     'cache write',

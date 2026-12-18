@@ -458,6 +458,28 @@ it.each(['redirect', 'globalping'] as const)(
   },
 );
 
+it.each([
+  { spent: 39, expected: ['a'] },
+  { spent: 38, expected: ['a', 'a'] },
+])(
+  'uses only spare early capacity for a Resend conflict ($spent spent)',
+  async ({ spent, expected }) => {
+    const { hub, probes, deps, notifier, sends } = setup(['a', 'slow'].map(target), {
+      notification: { webhook: { ...hook('ops'), template: 'resend' } },
+    });
+    deps.createNotifier = notifier(async (_url, init) => {
+      sends.push(textBody(init?.body));
+      return Response.json({ name: 'invalid_idempotent_request' }, { status: 409 });
+    });
+    const pending = runChecks({ MONITOR_HUB: hubNamespace(hub) }, deps, start, spent);
+    probes.get('a')!.resolve(downResponse());
+    await flush();
+    expect(downIds(sends)).toEqual(expected);
+    probes.get('slow')!.resolve(healthy());
+    await pending;
+  },
+);
+
 it('confirms an early delivery even if the final record throws', async () => {
   const { hub, db, probes, sends, run } = setup(['a', 'slow'].map(target));
   vi.spyOn(hub, 'record').mockImplementation(() => {

@@ -207,3 +207,48 @@ describe('announcement hub routes', () => {
     ).toBe(400);
   });
 });
+
+it('commits combined edits once and cannot recreate a deleted announcement', async () => {
+  const { hub, send, db } = fixture();
+  const fields = { ...announcement('issue'), kind: 'incident', title: 'Repair' };
+  hub.putAnnouncement({ ...announcement('issue'), kind: 'incident' });
+  const patch = (expected = 1) =>
+    send('/announcements/issue', 'PATCH', {
+      expected,
+      fields,
+      update: { status: 'identified', body: 'Found', by: 'Pat' },
+    });
+  db.exec(
+    "CREATE TRIGGER stop BEFORE UPDATE ON announcements BEGIN SELECT RAISE(ABORT,'crash'); END",
+  );
+  await expect(patch()).rejects.toThrow('crash');
+  expect(hub.announcements()[0]).toMatchObject({ title: 'Update' });
+  db.exec('DROP TRIGGER stop');
+  expect(
+    (await Promise.all([patch(), patch()])).map((r) => r!.status).sort((a, b) => a - b),
+  ).toEqual([200, 409]);
+  const saved = createHub(db).hub.announcements()[0]!;
+  expect(saved).toMatchObject({
+    title: 'Repair',
+    status: 'identified',
+    updates: [{ body: 'Found' }],
+  });
+  hub.deleteAnnouncement('issue');
+  expect((await patch(saved.updatedAt))?.status).toBe(404);
+  expect(hub.announcements()).toEqual([]);
+});
+
+it('validates a visitor revision without reading the full view and rolls it on writes or restart', async () => {
+  const { hub, db, send } = fixture();
+  const revision = (await send('/view'))?.headers.get('X-FlareWatch-Revision');
+  expect(revision).toBeTruthy();
+  const read = (target = hub) =>
+    handleHubRequest(
+      new Request('https://internal/view', { headers: { 'X-FlareWatch-Revision': revision! } }),
+      { MONITOR_HUB: hubNamespace(target) },
+    );
+  expect((await read())?.status).toBe(204);
+  expect((await read(createHub(db).hub))?.status).toBe(200);
+  hub.putAnnouncement(announcement('issue'));
+  expect(await (await read())?.json()).toMatchObject({ announcements: [{ id: 'issue' }] });
+});

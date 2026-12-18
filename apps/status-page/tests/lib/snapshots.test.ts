@@ -4,8 +4,22 @@ import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { HubView } from '@flarewatch/shared';
 import { stepRefresh, type RefreshState } from '@/lib/hooks/auto-refresh';
 import { readVisitorSnapshot } from '@/lib/hub-cache';
-import { stubMonitorWorker } from '../helpers/bindings';
+import { stubMonitorWorker as bindWorker } from '../helpers/bindings';
 import { forgetViewAroundEachTest } from '../helpers/snapshots';
+
+function stubMonitorWorker(
+  fetch: Parameters<typeof bindWorker>[0],
+  extra?: Partial<Cloudflare.Env>,
+) {
+  bindWorker(async (url, init) => {
+    if (!url.endsWith('/view')) return fetch(url, init);
+    if (new Headers(init?.headers).get('X-FlareWatch-Revision') === 'stable')
+      return new Response(null, { status: 204 });
+    const response = await fetch(url, init);
+    response.headers.set('X-FlareWatch-Revision', 'stable');
+    return response;
+  }, extra);
+}
 
 const NOW = Date.parse('2026-06-10T12:00:00Z');
 const view = (lastUpdate: number): HubView => ({
@@ -33,6 +47,58 @@ describe('visitor snapshots', () => {
     vi.setSystemTime(NOW + 20_001);
     expect((await readVisitorSnapshot()).state?.lastUpdate).toBe(200);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces reads and serves a filtered view on validation failure only until its first deadline', async () => {
+    const revisions: (string | null)[] = [];
+    bindWorker(async (_url, init) => {
+      revisions.push(new Headers(init?.headers).get('X-FlareWatch-Revision'));
+      if (revisions.length > 1) throw new Error('offline');
+      return Response.json(hubView(), { headers: { 'X-FlareWatch-Revision': 'r1' } });
+    });
+    const tab = await isolate();
+    const read = async () => (await tab.readVisitorSnapshot()).state?.lastUpdate;
+    expect(await Promise.all([read(), read()])).toEqual([100, 100]);
+    vi.setSystemTime(NOW + 19999);
+    expect(await Promise.all([read(), read()])).toEqual([100, 100]);
+    vi.setSystemTime(NOW + 20000);
+    expect(await read()).toBeUndefined();
+    expect(revisions).toEqual([null, 'r1', null]);
+  });
+
+  it('does not join a pending validation past the cached deadline', async () => {
+    let resolve!: (response: Response) => void;
+    const promise = new Promise<Response>((done) => {
+      resolve = done;
+    });
+    let n = 0;
+    bindWorker(async () => {
+      if (++n === 2) return promise;
+      return Response.json(hubView(n), { headers: { 'X-FlareWatch-Revision': 'r' + n } });
+    });
+    const tab = await isolate();
+    const read = async () => (await tab.readVisitorSnapshot()).state?.lastUpdate;
+    expect(await read()).toBe(1);
+    vi.setSystemTime(NOW + 19000);
+    const slow = read();
+    await vi.waitFor(() => expect(n).toBe(2));
+    vi.setSystemTime(NOW + 20000);
+    const next = read();
+    resolve(new Response(null, { status: 503 }));
+    expect(await next).toBe(3);
+    expect(await slow).toBeUndefined();
+  });
+
+  it('reuses legacy views without a revision until expiry', async () => {
+    let n = 100;
+    bindWorker(async () => Response.json(hubView(n++)));
+    const tab = await isolate();
+    const read = async () => (await tab.readVisitorSnapshot()).state?.lastUpdate;
+    expect(await read()).toBe(100);
+    vi.setSystemTime(NOW + 19999);
+    expect(await read()).toBe(100);
+    vi.setSystemTime(NOW + 20000);
+    expect(await read()).toBe(101);
   });
 
   it('recovers immediately after a rejected view instead of caching the failure', async () => {
@@ -506,4 +572,37 @@ describe('location cache', () => {
     cache.put.mockResolvedValue(undefined);
     expect((await snapshots.readVisitorSnapshot()).state?.lastUpdate).toBe(100);
   });
+});
+
+it('rejects remote isolate and location copies after an edit, even before expiry', async () => {
+  const remote = memoryCache();
+  vi.stubGlobal('caches', { default: remote });
+  let revision = 'first';
+  const full: string[] = [];
+  bindWorker(async (_url, init) => {
+    if (new Headers(init?.headers).get('X-FlareWatch-Revision') === revision)
+      return new Response(null, { status: 204 });
+    full.push(revision);
+    return Response.json(
+      {
+        ...hubView(),
+        announcements: [
+          { id: 'one', title: revision, body: 'Details', updatedAt: 2, createdAt: 1 },
+        ],
+      },
+      { headers: { 'X-FlareWatch-Revision': revision } },
+    );
+  });
+  const tab = await isolate();
+  expect((await tab.readVisitorSnapshot()).announcements[0]?.title).toBe('first');
+  const old = new Map(remote.entries);
+  vi.stubGlobal('caches', { default: memoryCache() });
+  revision = 'second';
+  await (await isolate()).forgetCachedView();
+  vi.stubGlobal('caches', { default: remote });
+  expect((await tab.readVisitorSnapshot()).announcements[0]?.title).toBe('second');
+  for (const [key, value] of old) remote.entries.set(key, value);
+  expect((await (await isolate()).readVisitorSnapshot()).announcements[0]?.title).toBe('second');
+  expect((await tab.readVisitorSnapshot()).announcements[0]?.title).toBe('second');
+  expect(full).toEqual(['first', 'second', 'second']);
 });

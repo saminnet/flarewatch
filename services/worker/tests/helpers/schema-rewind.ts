@@ -56,6 +56,16 @@ const UNDO = new Map([
   ],
   [19, ['ALTER TABLE expiry_alerts DROP COLUMN retry_run']],
   [20, ['ALTER TABLE meta DROP COLUMN markers']],
+  [
+    21,
+    [
+      'ALTER TABLE meta DROP COLUMN started_ms',
+      'DROP TABLE callbacks',
+      'ALTER TABLE pending_recoveries DROP COLUMN kind',
+      'ALTER TABLE incidents DROP COLUMN down_at',
+      'ALTER TABLE expiry_alerts DROP COLUMN lease_until',
+    ],
+  ],
 ]);
 
 /** The schema step each release ended at. */

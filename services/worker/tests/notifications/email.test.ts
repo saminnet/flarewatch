@@ -64,10 +64,12 @@ describe('Cloudflare ALERT_EMAIL operator alerts', () => {
       staticConfig: config,
     };
 
+    vi.useFakeTimers({ toFake: ['Date'] });
     const t0 = 1_736_942_400_000;
-    await runChecks(env, deps, t0);
-    await runChecks(env, deps, t0 + 60_000);
-    await runChecks(env, deps, t0 + 120_000);
+    for (const at of [t0, t0 + 60_000, t0 + 120_000]) {
+      vi.setSystemTime(at);
+      await runChecks(env, deps, at);
+    }
 
     expect(sent.map((m) => m.subject)).toEqual([
       '🔴 API is down',
@@ -107,9 +109,12 @@ describe('Cloudflare ALERT_EMAIL operator alerts', () => {
       },
     };
 
+    vi.useFakeTimers({ toFake: ['Date'] });
     const t0 = 1_736_942_400_000;
-    await runChecks(env, deps, t0);
-    await runChecks(env, deps, t0 + 60_000);
+    for (const at of [t0, t0 + 60_000]) {
+      vi.setSystemTime(at);
+      await runChecks(env, deps, at);
+    }
 
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[0]?.[0]).toMatchObject({
