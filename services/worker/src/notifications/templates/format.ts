@@ -78,7 +78,7 @@ export function stripControlChars(text: string): string {
 }
 
 export function singleLine(text: string): string {
-  return stripControlChars(text).replace(/\s*\n\s*/g, ' ');
+  return stripControlChars(text).replace(/\s*[\n\u0085\u2028\u2029]\s*/g, ' ');
 }
 
 /** `&`, `<` and `>`, which Slack and Telegram both read as markup. */

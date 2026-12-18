@@ -121,6 +121,7 @@ export function applyPing(
   kind: PingKind,
   now: number,
   message?: string,
+  exitCode?: number,
 ): HeartbeatSignal {
   const next = { ...signal };
   const makeRun = (outcome: HeartbeatRun['outcome'], lateSec?: number): HeartbeatRun => ({
@@ -142,13 +143,20 @@ export function applyPing(
     delete next.lastFail;
     delete next.lastStart;
     delete next.message;
+    delete next.exitCode;
   } else if (kind === 'start') {
     next.lastStart = now;
   } else {
     next.runs = appendRun(signal.runs, makeRun('fail'));
     next.lastFail = now;
     delete next.lastStart;
-    next.message = message ?? '';
+    if (exitCode !== undefined) {
+      next.exitCode = exitCode;
+      next.message = `exit ${exitCode}`;
+    } else {
+      delete next.exitCode;
+      next.message = message ?? '';
+    }
   }
   return next;
 }

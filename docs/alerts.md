@@ -38,6 +38,30 @@ webhook: [
 
 Here Slack gets everything and ntfy gets only `db` and `backup`. An empty list sends a channel nothing. The config check rejects an ID that isn't one of your monitors. A monitor that no channel takes doesn't alert at all. `skipNotificationIds` wins over `monitors`: a skipped monitor sends nothing, even to a channel that lists it.
 
+## Heartbeat failure messages
+
+When a [heartbeat monitor](monitors.md#heartbeats) reports a nonzero exit code, individual webhook and email alerts show `Job reported failure: exit <code>`. When a job posts a message body to `/fail`, destinations show the generic `Job reported failure` by default because existing jobs may send diagnostic output not meant for shared chats or inboxes.
+
+Set `includeFailureMessage: true` on a webhook or email destination (including entries in `FLAREWATCH_WEBHOOKS` and `FLAREWATCH_ALERT_EMAILS`) to include `/fail` message bodies for that destination:
+
+```ts
+notification: {
+  webhook: [
+    { url: 'https://hooks.slack.com/services/...', template: 'slack' },
+    { url: 'https://ntfy.sh/ops-private-topic', template: 'ntfy', includeFailureMessage: true },
+  ],
+  email: {
+    from: 'alerts@example.com',
+    to: 'ops@example.com',
+    includeFailureMessage: true,
+  },
+}
+```
+
+In this example, Slack keeps the generic `Job reported failure`, while ntfy and the email address receive `Job reported failure: <message>`, collapsed to one line.
+
+Grouped summaries omit heartbeat exit codes and failure messages, even for destinations that opt in.
+
 ## When alerts go out
 
 On a scheduled run, FlareWatch can save an eligible failure and start its alert before unrelated checks finish. For example, a failed API health check can alert while a slow DNS check is still running. The check must have finished, including any fallback and confirmation. Routing, maintenance, `downAfterChecks` and grace periods still apply.
@@ -107,6 +131,7 @@ notification: {
     from: 'alerts@example.com',
     to: 'you@example.com',
     // monitors: ['api', 'db'], // optional, same routing rules as webhooks
+    // includeFailureMessage: true, // optional, include heartbeat /fail message bodies
   },
 },
 ```

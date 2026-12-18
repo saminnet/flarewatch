@@ -95,6 +95,7 @@ export async function handlePing(
   const method = request.method;
   let kind: PingKind;
   let message: string | undefined;
+  let exitCode: number | undefined;
 
   if (action === '') {
     if (method !== 'GET' && method !== 'POST' && method !== 'HEAD') return notFound();
@@ -110,7 +111,7 @@ export async function handlePing(
       return new Response('Payload Too Large', { status: 413, headers: RESPONSE_HEADERS });
     }
     kind = 'fail';
-    message = stripControlChars(body).slice(0, MAX_MESSAGE_CHARS);
+    message = stripControlChars(body).trim().slice(0, MAX_MESSAGE_CHARS);
   } else if (EXIT_STATUS.test(action) && Number(action) <= 255) {
     if (method !== 'GET' && method !== 'POST') return notFound();
     const code = Number(action);
@@ -118,7 +119,7 @@ export async function handlePing(
       kind = 'success';
     } else {
       kind = 'fail';
-      message = `exit ${code}`;
+      exitCode = code;
     }
   } else {
     return notFound();
@@ -138,7 +139,7 @@ export async function handlePing(
     return new Response('Too Many Requests', { status: 429, headers: RESPONSE_HEADERS });
   }
 
-  await getHub(env).ping(monitor, kind, Math.floor(Date.now() / 1000), message);
+  await getHub(env).ping(monitor, kind, Math.floor(Date.now() / 1000), message, exitCode);
   log.info('Ping recorded', { monitor: id, signal: kind });
 
   return new Response(method === 'HEAD' ? null : 'OK', {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { configIssues, parseSecretWebhooks } from '../src/config';
+import { configIssues, parseSecretAlertEmails, parseSecretWebhooks } from '../src/config';
 import type { JsonValue, PullMonitor, RuntimeConfig, Webhook } from '../src/types';
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
@@ -852,6 +852,104 @@ describe('config validation', () => {
       ).toEqual({
         webhooks: [],
         issues: ['webhook 1.monitors: monitors must be a list of monitor ids'],
+      });
+    });
+
+    it('accepts includeFailureMessage on webhooks and rejects non-boolean values', () => {
+      expect(
+        parseSecretWebhooks(
+          '[{"url": "https://a.example.com", "includeFailureMessage": true}, {"url": "https://b.example.com", "includeFailureMessage": false}]',
+          ids,
+        ),
+      ).toEqual({
+        webhooks: [
+          { url: 'https://a.example.com', includeFailureMessage: true },
+          { url: 'https://b.example.com', includeFailureMessage: false },
+        ],
+        issues: [],
+      });
+
+      expect(
+        parseSecretWebhooks(
+          '{"url": "https://a.example.com", "includeFailureMessage": "yes"}',
+          ids,
+        ),
+      ).toEqual({
+        webhooks: [],
+        issues: ['webhook 1.includeFailureMessage: includeFailureMessage must be a boolean'],
+      });
+    });
+  });
+
+  describe('includeFailureMessage on webhook and email config', () => {
+    const ids = ['api', 'db'];
+
+    it('accepts boolean includeFailureMessage on webhook and email entries', () => {
+      expect(
+        configIssues({
+          monitors: [],
+          notification: {
+            webhook: [
+              { url: 'https://a.example.com', includeFailureMessage: true },
+              { url: 'https://b.example.com', includeFailureMessage: false },
+            ],
+            email: [
+              { from: 'alerts@example.com', to: 'a@example.com', includeFailureMessage: true },
+              { from: 'alerts@example.com', to: 'b@example.com', includeFailureMessage: false },
+            ],
+          },
+        }),
+      ).toEqual([]);
+    });
+
+    it('rejects non-boolean includeFailureMessage on webhook and email entries', () => {
+      expect(
+        configIssues({
+          monitors: [],
+          notification: {
+            webhook: { url: 'https://a.example.com', includeFailureMessage: 'yes' },
+          },
+        }),
+      ).not.toEqual([]);
+      expect(
+        configIssues({
+          monitors: [],
+          notification: {
+            email: { from: 'alerts@example.com', to: 'a@example.com', includeFailureMessage: 1 },
+          },
+        }),
+      ).not.toEqual([]);
+    });
+
+    it('preserves includeFailureMessage in FLAREWATCH_ALERT_EMAILS and rejects non-booleans', () => {
+      expect(
+        parseSecretAlertEmails(
+          JSON.stringify([
+            { from: 'alerts@example.com', to: 'a@example.com', includeFailureMessage: true },
+            { from: 'alerts@example.com', to: 'b@example.com', includeFailureMessage: false },
+          ]),
+          ids,
+        ),
+      ).toEqual({
+        emails: [
+          { from: 'alerts@example.com', to: 'a@example.com', includeFailureMessage: true },
+          { from: 'alerts@example.com', to: 'b@example.com', includeFailureMessage: false },
+        ],
+        issues: [],
+      });
+
+      expect(
+        parseSecretAlertEmails(
+          JSON.stringify({
+            from: 'alerts@example.com',
+            to: 'a@example.com',
+            includeFailureMessage: 'true',
+          }),
+          ids,
+        ),
+      ).toEqual({
+        emails: [],
+        issues: ['email 1.includeFailureMessage: includeFailureMessage must be a boolean'],
       });
     });
   });

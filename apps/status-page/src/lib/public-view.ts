@@ -86,7 +86,7 @@ function viewOf(state: StatusView, monitorIds: Set<string>, operator: boolean): 
       monitors[id] = visible;
       continue;
     }
-    const { message: _message, ...heartbeat } = monitor.heartbeat;
+    const { message: _message, exitCode: _exitCode, ...heartbeat } = monitor.heartbeat;
     monitors[id] = { ...visible, heartbeat };
   }
   return { lastUpdate: state.lastUpdate, monitors };

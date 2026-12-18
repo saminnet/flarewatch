@@ -46,6 +46,7 @@ import {
   type Alert,
   type AlertOutcome,
   type AlertPolicy,
+  type FailureReport,
 } from './alerts';
 import { applyPing, evaluateHeartbeat, withMisses, type PingKind } from './heartbeat';
 import { Incidents, type IncidentUpdate } from './incidents';
@@ -206,6 +207,8 @@ export class MonitorHub extends DurableObject<Env> {
       const samples: Samples = {};
       const latest = new Map(Object.entries(parseLatest(last?.latest ?? null)));
       const warningAlerts: Alert[] = [];
+      /** Each job's failure report (exit code or /fail message), kept until its next success. */
+      const reports = new Map<string, FailureReport>();
       const warnings = new Map([...rows].map(([id, row]) => [id, parseWarning(row.warning)]));
       const maintenances = this.maintenances();
       const activeMaintenances = maintenances.filter((maintenance) =>
@@ -238,6 +241,13 @@ export class MonitorHub extends DurableObject<Env> {
             now,
           );
           result = evaluation.result;
+          if (evaluation.heartbeat.lastFail !== undefined) {
+            if (evaluation.heartbeat.exitCode !== undefined) {
+              reports.set(monitor.id, { kind: 'exitCode', code: evaluation.heartbeat.exitCode });
+            } else if (evaluation.heartbeat.message) {
+              reports.set(monitor.id, { kind: 'message', text: evaluation.heartbeat.message });
+            }
+          }
           const heartbeat = JSON.stringify(
             withMisses(record.monitor, evaluation.heartbeat, stored?.misses, now),
           );
@@ -361,13 +371,18 @@ export class MonitorHub extends DurableObject<Env> {
         : [];
       if (subscribers) this.enqueueAlerts(alerts, updates, open, monitors, now, run, policy);
       if (!policy) this.sql.exec('DELETE FROM pending_recoveries');
+      // Only operator channels get a job's report, so it is added after the subscriber queue above.
+      const operatorAlerts = alerts.map((alert) => {
+        const reported = reports.get(alert.monitorId);
+        return reported ? { ...alert, reported } : alert;
+      });
       return {
         updates: [
           ...pendingCallbacks,
           ...(own?.batches.flatMap((batch) => batch.updates) ?? []),
           ...updates,
         ],
-        alerts: [...currentHandback(open), ...alerts, ...warningAlerts],
+        alerts: [...currentHandback(open), ...operatorAlerts, ...warningAlerts],
       };
     });
   }
@@ -670,7 +685,13 @@ export class MonitorHub extends DurableObject<Env> {
   }
 
   /** Records a job's ping. Its status changes at the next check run. */
-  ping(monitor: HeartbeatMonitor, kind: PingKind, now: number, message?: string): void {
+  ping(
+    monitor: HeartbeatMonitor,
+    kind: PingKind,
+    now: number,
+    message?: string,
+    exitCode?: number,
+  ): void {
     this.sql.transaction(() => {
       const [row] = this.sql.exec<MonitorRow>(
         'SELECT id, started_at, heartbeat FROM monitors WHERE id = ?',
@@ -683,6 +704,7 @@ export class MonitorHub extends DurableObject<Env> {
         kind,
         now,
         message,
+        exitCode,
       );
       const heartbeat: HeartbeatState = {
         ...signal,

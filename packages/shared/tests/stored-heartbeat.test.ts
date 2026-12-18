@@ -41,6 +41,17 @@ describe('stored heartbeat parsing', () => {
     expect(parseHeartbeatState({ ...late, status: 'up' })).toEqual({ ...late, status: 'up' });
   });
 
+  it('keeps valid exit codes from 1 to 255', () => {
+    for (const exitCode of [1, 3, 255]) {
+      const withCode = { ...signal, exitCode };
+      expect(parseHeartbeatSignal(withCode)).toEqual(withCode);
+      expect(parseHeartbeatState({ ...withCode, status: 'down' })).toEqual({
+        ...withCode,
+        status: 'down',
+      });
+    }
+  });
+
   it.each(
     [
       null,
@@ -50,6 +61,10 @@ describe('stored heartbeat parsing', () => {
       { lastFail: null },
       { lastStart: false },
       { message: 1 },
+      { exitCode: 0 },
+      { exitCode: 256 },
+      { exitCode: 1.5 },
+      { exitCode: '3' },
       { runs: {} },
       { runs: [{ outcome: 'ok' }] },
       { runs: [{ at: 1, outcome: 'unknown' }] },
