@@ -35,7 +35,10 @@ export async function handleHubRequest(request: Request, env: Env): Promise<Resp
     });
   }
   if (pathname === '/view' && method === 'GET') {
-    return Response.json(await getHub(env).view());
+    const view = await getHub(env).view();
+    // Older status pages strip only message from the visitor view.
+    for (const monitor of Object.values(view.monitors)) delete monitor.heartbeat?.exitCode;
+    return Response.json(view);
   }
   if (pathname === '/maintenances' && method === 'GET') {
     return Response.json(await getHub(env).maintenances());

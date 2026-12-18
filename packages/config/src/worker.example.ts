@@ -178,7 +178,7 @@ export const workerConfig: WorkerConfig = {
   //   webhook: {
   //     url: 'https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<CHAT_ID>',
   //     template: 'telegram', // 'slack', 'discord', 'telegram', 'ntfy', or 'text'
-  //     // includeFailureMessage: true, // Include heartbeat /fail message bodies (exit codes are always included)
+  //     // includeFailureMessage: true, // Include heartbeat /fail messages in individual alerts
   //   },
   //
   //   // Multiple webhooks

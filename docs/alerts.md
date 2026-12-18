@@ -40,7 +40,7 @@ Here Slack gets everything and ntfy gets only `db` and `backup`. An empty list s
 
 ## Heartbeat failure messages
 
-When a [heartbeat monitor](monitors.md#heartbeats) fails with a nonzero exit code, every operator webhook and email destination that routes it shows `Job reported failure: exit <code>`. When a job posts a message body to `/fail`, destinations show the generic `Job reported failure` by default because existing jobs may send diagnostic output not meant for shared chats or inboxes.
+When a [heartbeat monitor](monitors.md#heartbeats) reports a nonzero exit code, individual webhook and email alerts show `Job reported failure: exit <code>`. When a job posts a message body to `/fail`, destinations show the generic `Job reported failure` by default because existing jobs may send diagnostic output not meant for shared chats or inboxes.
 
 Set `includeFailureMessage: true` on a webhook or email destination (including entries in `FLAREWATCH_WEBHOOKS` and `FLAREWATCH_ALERT_EMAILS`) to include `/fail` message bodies for that destination:
 
@@ -58,7 +58,9 @@ notification: {
 }
 ```
 
-Here Slack keeps the generic `Job reported failure`, while ntfy and the email address receive `Job reported failure: <message>`, collapsed to one line.
+In this example, Slack keeps the generic `Job reported failure`, while ntfy and the email address receive `Job reported failure: <message>`, collapsed to one line.
+
+Grouped summaries omit heartbeat exit codes and failure messages, even for destinations that opt in.
 
 ## When alerts go out
 

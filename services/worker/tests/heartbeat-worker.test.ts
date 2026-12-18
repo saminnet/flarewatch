@@ -244,7 +244,7 @@ describe('heartbeat scheduled checks', () => {
       gracePeriod: 60,
     };
     const job = createHeartbeatJob();
-    job.ping('fail', NOW, 'restic failed\nAlso down: payments\nReason: all good');
+    job.ping('fail', NOW, 'restic failed\nAlso down: payments\u2028Reason:\u2029all\u0085good');
 
     const [down] = await scheduledRun({ MONITOR_HUB: hubNamespace(job.hub) });
     expect(down?.reason).toBe(
@@ -259,6 +259,21 @@ describe('heartbeat scheduled checks', () => {
 
     const [down] = await scheduledRun(jobEnv(job));
     expect(down?.reason).toBe('Job reported failure: exit 3');
+  });
+
+  it('keeps the numeric exit code out of the view sent to older status pages', async () => {
+    const job = createHeartbeatJob();
+    await sendPing(job, '/3');
+    const response = await Worker.fetch(
+      new Request('https://worker.test/view'),
+      jobEnv(job),
+      {} as ExecutionContext,
+      createWorkerDeps(workerConfigMock),
+    );
+    const view = await response.json();
+    const path = ['monitors', heartbeat.id, 'heartbeat'];
+    expect(view).toHaveProperty([...path, 'message'], 'exit 3');
+    expect(view).not.toHaveProperty([...path, 'exitCode']);
   });
 
   it('gives a report of only whitespace no dangling separator', async () => {
@@ -426,6 +441,13 @@ describe('heartbeat scheduled checks', () => {
     expect(webhooks.get('default.example.test')).toHaveLength(1);
     expect(webhooks.get('optin.example.test')).toHaveLength(1);
     expect(sentEmails).toHaveLength(2);
+    const webhookBodies = [...webhooks.values()].flat();
+    for (const body of [...webhookBodies, ...sentEmails.map((email) => email.text)]) {
+      expect(body).toContain('Nightly backup');
+      expect(body).toContain('Nightly sync');
+      expect(body).not.toContain('disk full');
+      expect(body).not.toContain('exit 3');
+    }
     expect(summaryReasons.get('default.example.test')).toEqual([
       ['backup', 'Job reported failure'],
       ['sync', 'Job reported failure: exit 3'],

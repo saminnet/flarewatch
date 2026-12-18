@@ -6,7 +6,7 @@ All notable changes to FlareWatch will be documented in this file.
 
 ### Added
 
-- Operator alerts for a heartbeat job down from a nonzero exit-code ping include the exit code after the reason (`Job reported failure: exit N`) on every webhook and email destination by default. For `/fail` message bodies, destinations keep the generic `Job reported failure` unless they opt in with `includeFailureMessage: true` (on `notification.webhook`, `notification.email`, `FLAREWATCH_WEBHOOKS`, or `FLAREWATCH_ALERT_EMAILS`), which appends the message collapsed to one line. Reminders carry the latest failure under the same rules. The status page keeps the generic `Job reported failure`, and subscriber emails never include the exit code or message.
+- Individual operator alerts for a failed heartbeat job include the exit code from a nonzero exit-code ping (`Job reported failure: exit N`) on every webhook and email destination by default. For `/fail` message bodies, destinations keep the generic `Job reported failure` unless they opt in with `includeFailureMessage: true` (on `notification.webhook`, `notification.email`, `FLAREWATCH_WEBHOOKS`, or `FLAREWATCH_ALERT_EMAILS`), which appends the message collapsed to one line. Individual reminders follow the same rules. Grouped summaries omit exit codes and failure messages. The status page keeps the generic `Job reported failure`, and subscriber emails never include the exit code or message.
 
 ### Fixed
 
