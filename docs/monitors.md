@@ -210,7 +210,7 @@ A valid certificate inside this window marks the monitor as degraded, with its e
 
 FlareWatch sends a threshold of zero to flarewatch-proxy. flarewatch-proxy fails a valid certificate in its last 24 hours because it counts whole days. Globalping uses the exact expiry time.
 
-After upgrading, the next successful check closes an incident caused only by the old certificate threshold. Its closed history stays. Rollback keeps the stored history, but restores the old rule: a near-expiry certificate fails again and can reopen that incident. Remove the new config fields before deploying older code.
+After upgrading, the next successful check closes an incident caused only by the old certificate threshold. The incident stays in your history. If you need to undo a change, [keep the upgraded hub and schema](deploy.md#rolling-back-early-alert-storage).
 
 Not every place can run every check:
 

@@ -63,7 +63,7 @@ it('reclaims a lost handoff in transition order and fences the late callback rec
   expect(again.updates.slice(0, 3).map((u) => u.checkedAt)).toEqual([now, now + 1, now + 60]);
   const afterExpiry = record(now + 3660);
   expect(afterExpiry.updates.map((u) => u.changeType)).toEqual(events);
-  expect(() => hub.prepareReservationDowngrade()).toThrow('Pending callbacks');
+  expect(db.prepare('SELECT COUNT(*) AS n FROM callbacks').get()).toEqual({ n: 3 });
   hub.confirmAlerts([], afterExpiry.callbackClaim);
   expect(record(now + 4860).updates.filter((u) => u.changeType !== 'none')).toEqual([]);
 });
@@ -147,7 +147,7 @@ it('reports only the actual recovery after a lost final reply, close and restart
   hub.confirmAlerts(lost.alerts.map((a) => ({ ...a, delivered: true })));
   expect(record(1260)).toEqual([]);
   hub.confirmAlerts(retry.map((a) => ({ ...a, delivered: false, deferred: true })));
-  expect(() => hub.prepareReservationDowngrade()).toThrow('Unconfirmed alert delivery');
+  expect(db.prepare('SELECT kind FROM pending_recoveries').all()).toEqual([{ kind: 'down' }]);
   const refused = record(1320);
   expect(refused).toMatchObject(history);
   hub.confirmAlerts(refused.map((a) => ({ ...a, delivered: false })));
@@ -156,11 +156,11 @@ it('reports only the actual recovery after a lost final reply, close and restart
   const sent = record(2580);
   expect(sent).toMatchObject(history);
   hub.confirmAlerts(lostRecovery.map((a) => ({ ...a, delivered: true })));
-  expect(() => hub.prepareReservationDowngrade()).toThrow('Unconfirmed alert delivery');
+  expect(db.prepare('SELECT kind FROM pending_recoveries').all()).toEqual([{ kind: 'down' }]);
   hub.confirmAlerts(sent.map((a) => ({ ...a, delivered: true })));
   hub.confirmAlerts(lost.alerts.map((a) => ({ ...a, delivered: true })));
   expect(record(3780)).toEqual([]);
-  hub.prepareReservationDowngrade();
+  expect(db.prepare('SELECT kind FROM pending_recoveries').all()).toEqual([]);
 });
 
 it('does not recreate a cancelled recovery on late acceptance of the down alert', () => {
@@ -365,7 +365,7 @@ it('reclaims interrupted expiry delivery but ignores obsolete receipts', () => {
   });
   const record = (at: number) => createHub(db).hub.record(now + at, [warning], policy).alerts;
   const first = record(0);
-  expect(() => hub.prepareReservationDowngrade()).toThrow('Unconfirmed expiry delivery');
+  expect(first).toMatchObject([{ kind: 'expiry', expiryDate: now + 86400 }]);
   expect(record(1199)).toEqual([]);
   const retry = record(1200);
   expect(retry).toMatchObject([{ kind: 'expiry' }]);
@@ -375,5 +375,5 @@ it('reclaims interrupted expiry delivery but ignores obsolete receipts', () => {
   hub.confirmAlerts(last.map((a) => ({ ...a, delivered: true })));
   hub.confirmAlerts(last.map((a) => ({ ...a, delivered: false, deferred: true })));
   expect(record(3600)).toEqual([]);
-  expect(() => hub.prepareReservationDowngrade()).not.toThrow();
+  expect(record(4800)).toEqual([]);
 });

@@ -125,10 +125,6 @@ export class MonitorHub extends DurableObject<Env> {
     this.subscribers = new Subscribers(this.sql);
   }
 
-  prepareReservationDowngrade(): void {
-    RunReservations.prepareDowngrade(this.sql);
-  }
-
   claimInitialCheck(nowMs: number): boolean {
     return this.sql.transaction(() => {
       const rows = this.sql.exec<{ key: string; value: string }>(

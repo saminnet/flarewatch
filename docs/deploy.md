@@ -164,18 +164,13 @@ A push to `main` starts the deploy, as in step 5. If a sync on GitHub didn't sta
 
 ## Rolling back early alert storage
 
-Upgrades are automatic. To undo a change, keep the current hub code and schema if you can. Don't roll the Worker back to 3.7.0. It can't read early alert reservations, even in separate rows.
+The hub upgrades its storage automatically. After the upgrade, don't deploy an older monitoring Worker against the same database. Version 3.7.0 can't read pending early alerts. An older Worker could miss an alert or send it twice.
 
-Only use this procedure for a build that already reads `early:` rows but can't read inline markers. Try it on a copy first.
-
-1. Pause scheduled and manual checks. Block other writers and let in-flight calls finish. Turning off cron does not stop subscriber alarms. Let the mail queue drain before deploying the temporary build. Match outstanding deliveries against receiver logs. If you can't account for a send, stop and keep the current version. Waiting for markers to expire isn't proof of delivery.
-2. For the temporary build, set `main = "src/downgrade.ts"` and `crons = []` in `services/worker/wrangler.toml`. Keep the same Worker name and hub binding. Keep public routes, previews and `workers.dev` off. Deploy only the monitor Worker. Normal requests won't work during maintenance.
-3. From a trusted Worker with the private service binding, call `await env.MONITOR_WORKER.fetch('https://internal/prepare-downgrade', { method: 'POST' })` once. Only this call checks incident history. It refuses unfinished checks, pending callbacks, queued subscriber mail and unconfirmed down alerts or expiry warnings. It moves replay markers to separate rows and verifies the export in one transaction.
-4. Require a 204 response. If the call fails or you can't rule out new writes, stop and restore the current build. Otherwise deploy the separate-row reader before you resume checks. Restore the normal entry point and schedule. Leave migrations 20 and 21 in place.
+If a change breaks monitoring, keep the current hub code and schema. Revert the affected change on top of the current version, test the fix on a copy of the database, then deploy the corrected Worker. Don't delete pending alerts or undo migrations.
 
 ### Conflicting early reservations
 
-If you skip the export, an older Worker can leave a second copy of a reservation. The current hub removes identical copies. If the copies differ, it stops recording checks rather than guessing which alert was sent.
+The hub can store an early alert reservation inline or in a separate row. The current hub removes identical copies. If the copies differ, it stops recording checks rather than guessing which alert was sent.
 
 Pause checks and keep both copies. Compare the `early:` row and its entry in the `markers` column of `last_update` against the run logs and the receiver's delivery records. A timestamp alone can't tell you which copy to keep. Test the repair on a database copy first. Remove only the copy you can prove is stale, then verify the incident and delivery state before resuming. If the evidence is incomplete, leave both copies intact and keep checks paused.
 

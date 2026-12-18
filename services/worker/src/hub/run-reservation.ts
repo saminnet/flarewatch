@@ -133,43 +133,6 @@ export class RunReservations {
     }
   }
 
-  // Only for the paused downgrade build in docs/deploy.md, never on a check run.
-  static prepareDowngrade(sql: Sql): void {
-    sql.transaction(() => {
-      const snapshot = new RunReservations(sql);
-      if (
-        [...snapshot.reservations.values()].some((row) => row.state !== ReservationState.Consumed)
-      )
-        throw new Error('Unfinished early check');
-      if (sql.exec('SELECT 1 FROM callbacks LIMIT 1').length) throw new Error('Pending callbacks');
-      if (sql.exec('SELECT 1 FROM subscriber_outbox LIMIT 1').length)
-        throw new Error('Pending subscriber mail');
-      if (sql.exec('SELECT 1 FROM expiry_alerts WHERE lease_until > 0 LIMIT 1').length)
-        throw new Error('Unconfirmed expiry delivery');
-      if (sql.exec("SELECT 1 FROM pending_recoveries WHERE kind='down' LIMIT 1").length)
-        throw new Error('Unconfirmed alert delivery');
-      // An incident can close before its down alert is confirmed.
-      let after = 0;
-      for (;;) {
-        const page = sql.exec<{ id: number; alert: string }>(
-          'SELECT id, alert FROM incidents WHERE id > ? ORDER BY id LIMIT 256',
-          after,
-        );
-        if (page.some((row) => row.alert === 'sending'))
-          throw new Error('Unconfirmed alert delivery');
-        const last = page[page.length - 1];
-        if (!last) break;
-        after = last.id;
-      }
-      for (const [token, row] of snapshot.inline) setMeta(sql, PREFIX + token, JSON.stringify(row));
-      if (!snapshot.inline.size) return;
-      sql.exec("UPDATE meta SET markers = '[]' WHERE key = 'last_update'");
-      const restored = new RunReservations(sql);
-      if (restored.inline.size || restored.reservations.size !== snapshot.reservations.size)
-        throw new Error('Incomplete reservation export');
-    });
-  }
-
   takeCallbacks(now: number, own?: string) {
     const pending: (IncidentUpdate & { checkedAt: number })[] = [];
     for (const [token, row] of this.reservations) {
