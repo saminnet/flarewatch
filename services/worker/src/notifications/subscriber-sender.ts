@@ -105,6 +105,8 @@ export function cloudflareSender(binding: SubscriberEmailBinding): SubscriberSen
           for (const address of message.to) text = text.replaceAll(address, '[redacted]');
           if (code === 'E_SENDER_NOT_VERIFIED' || code === 'E_SENDER_DOMAIN_NOT_AVAILABLE')
             throw new PermanentSubscriberError(`${code}: ${text}`);
+          if (code === 'E_RATE_LIMIT_EXCEEDED')
+            throw new SubscriberSendError(`${code}: ${text}`, 'retry');
           if (code === 'E_DAILY_LIMIT_EXCEEDED')
             throw new SubscriberSendError(`${code}: ${text}`, 'next day');
           throw new Error(code ? `${code}: ${text}` : text);

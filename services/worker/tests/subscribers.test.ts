@@ -940,3 +940,166 @@ it('does not re-send an already-built Resend batch on the same UTC day after dai
   expect(outbox(db)).toEqual([]);
   expect(network).toHaveBeenCalledTimes(2);
 });
+
+it('does not advance a Cloudflare cursor before submission and retries an ambiguous send', async () => {
+  const submitted: string[] = [];
+  const positions: unknown[] = [];
+  const env = {
+    ...mailEnv,
+    SUBSCRIBER_EMAIL: {
+      async send(message: { to: string[] }) {
+        positions.push(
+          db
+            .prepare(`SELECT MAX(json_extract(batch,'$.sent'), COALESCE(
+            (SELECT json_extract(value,'$.sent') FROM meta WHERE key='subscriber_alert_cursor'),0))
+            AS position FROM subscriber_outbox`)
+            .get()?.position,
+        );
+        submitted.push(...message.to);
+        if (submitted.length === 1) throw new Error('reply lost');
+      },
+    },
+  };
+  const { db, hub } = createHub(undefined, env);
+  confirmed(db, 1);
+  hub.record(T, [check('api', down())], policy, true);
+  const drain = (at: number) =>
+    createHub(db, env).hub.drainSubscriberOutbox(
+      { ...settings, provider: 'cloudflare' },
+      [check('api', down()).monitor],
+      at,
+    );
+  await drain(T);
+  expect(
+    db
+      .prepare("SELECT json_extract(value,'$.count') AS n FROM meta WHERE key='subscriber_sends'")
+      .get(),
+  ).toEqual({ n: 1 });
+  await drain(T + 30);
+  expect(positions).toEqual([0, 0]);
+  expect(submitted).toEqual(['person1@example.com', 'person1@example.com']);
+  expect(outbox(db)).toEqual([]);
+});
+
+it('does not repeat an accepted Cloudflare member or send after consent changes across rollover', async () => {
+  const recipients: string[] = [];
+  let restart: ReturnType<typeof createHub> | undefined;
+  const env = {
+    ...mailEnv,
+    SUBSCRIBER_EMAIL: {
+      async send(message: { to: string[] }) {
+        recipients.push(...message.to);
+        if (recipients.length === 1) {
+          hub.unsubscribe('person2@example.com');
+          hub.subscribe('person2@example.com', T + 1);
+          hub.confirmSubscriber('person2@example.com', '4', T + 1);
+          restart = createHub(db, env);
+          db.exec(
+            "CREATE TRIGGER stop BEFORE UPDATE ON subscriber_outbox BEGIN SELECT RAISE(ABORT,'crash'); END",
+          );
+        }
+      },
+    },
+  };
+  const { db, hub } = createHub(undefined, env);
+  confirmed(db, 3);
+  hub.record(T, [check('api', down())], policy, true);
+  const options = { ...settings, provider: 'cloudflare' as const, dailySendCap: 3 };
+  const monitors = [check('api', down()).monitor];
+  await expect(hub.drainSubscriberOutbox(options, monitors, T)).rejects.toThrow('crash');
+  db.exec('DROP TRIGGER stop');
+  await restart!.hub.drainSubscriberOutbox(options, monitors, T + 86400);
+  expect(recipients).toEqual(['person1@example.com', 'person3@example.com']);
+});
+
+it('keeps definite quota deferrals retryable across days without extending a lost reply', async () => {
+  const { hub, db } = createHub(undefined, mailEnv);
+  confirmed(db, 2);
+  hub.record(T, [check('api', down())], policy, true);
+  const { network, sent } = captureMail();
+  const quota = () => Response.json({ name: 'daily_quota_exceeded' }, { status: 429 });
+  network.mockResolvedValueOnce(quota()).mockResolvedValueOnce(quota());
+  const drain = (at: number) =>
+    createHub(db, mailEnv).hub.drainSubscriberOutbox(settings, [check('api', down()).monitor], at);
+  await drain(T);
+  await drain(T + 86400);
+  await drain(T + 2 * 86400);
+  expect(sent.flatMap((m) => m.body.flatMap((b) => b.to))).toEqual([
+    'person1@example.com',
+    'person2@example.com',
+  ]);
+  const start = T + 3 * 86400;
+  hub.record(start, [check('api', up())], policy, true);
+  network.mockRejectedValueOnce(new Error('lost')).mockResolvedValueOnce(quota());
+  await drain(start);
+  await drain(start + 60);
+  await drain(start + 86400);
+  expect(sent).toHaveLength(1);
+  expect(outbox(db)).toEqual([]);
+});
+
+it('reserves fresh quota for a smaller Resend retry even if the old key used the cap', async () => {
+  const { hub, db } = createHub(undefined, mailEnv);
+  confirmed(db, 2);
+  hub.record(T, [check('api', down())], policy, true);
+  const { sent, network } = captureMail();
+  network.mockRejectedValueOnce(new Error('lost'));
+  const drain = (at: number) =>
+    createHub(db, mailEnv).hub.drainSubscriberOutbox(
+      { ...settings, dailySendCap: 2 },
+      [check('api', down()).monitor],
+      at,
+    );
+  await drain(T);
+  hub.unsubscribe('person2@example.com');
+  await drain(T + 60);
+  expect(sent).toEqual([]);
+  await drain(T + 86400);
+  expect(sent.flatMap((m) => m.body.flatMap((b) => b.to))).toEqual(['person1@example.com']);
+  expect(
+    db
+      .prepare("SELECT json_extract(value,'$.count') AS n FROM meta WHERE key='subscriber_sends'")
+      .get(),
+  ).toEqual({ n: 1 });
+});
+
+it('does not replay a frozen Resend body to an address that left', async () => {
+  const { hub, db } = createHub(undefined, mailEnv);
+  confirmed(db, 2);
+  hub.record(T, [check('api', down())], policy, true);
+  const { sent, network } = captureMail();
+  network.mockRejectedValueOnce(new Error('interrupted'));
+  const monitors = [check('api', down()).monitor];
+  await hub.drainSubscriberOutbox(settings, monitors, T);
+  hub.unsubscribe('person1@example.com');
+  const frozen = db.prepare('SELECT batch FROM subscriber_outbox');
+  const original = new Headers(network.mock.calls[0]?.[1]?.headers).get('Idempotency-Key');
+  let atSubmission: unknown;
+  network.mockImplementationOnce(async () => {
+    atSubmission = frozen.get()?.batch;
+    throw new Error('reply lost');
+  });
+  await createHub(db, mailEnv).hub.drainSubscriberOutbox(settings, monitors, T + 60);
+  const retry = network.mock.calls[1]?.[1];
+  expect(retry?.body).toContain('person2@example.com');
+  expect(retry?.body).not.toContain('person1@example.com');
+  const key = new Headers(retry?.headers).get('Idempotency-Key');
+  expect(key).toBeTruthy();
+  expect(key).not.toBe(original);
+  expect(atSubmission).toBe(frozen.get()?.batch);
+  expect(atSubmission).not.toContain('person1@example.com');
+  expect(atSubmission).toContain(key);
+  expect(
+    db
+      .prepare("SELECT json_extract(value,'$.count') AS n FROM meta WHERE key='subscriber_sends'")
+      .get(),
+  ).toEqual({ n: 3 });
+  await createHub(db, mailEnv).hub.drainSubscriberOutbox(settings, monitors, T + 120);
+  expect(sent.map((m) => m.key)).toEqual([key]);
+  expect(sent.flatMap((m) => m.body.flatMap((b) => b.to))).toEqual(['person2@example.com']);
+  expect(network.mock.calls[2]?.[1]?.body).toBe(retry?.body);
+  expect(sent.flatMap((batch) => batch.body.flatMap((message) => message.to))).not.toContain(
+    'person1@example.com',
+  );
+  expect(outbox(db)).toEqual([]);
+});

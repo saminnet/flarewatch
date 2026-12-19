@@ -17,6 +17,7 @@ export interface TemplateContext {
   timestampIso: string;
   /** Stable id for one incident, identical across its down and up notifications */
   incidentKey: string;
+  deliveryKey?: string;
   /** URL configured on the webhook entry (matrix splices its txn id into it) */
   webhookUrl: string;
   /** Extra per-entry settings (pushover token/user, resend from/to, zulip to/topic) */

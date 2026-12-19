@@ -6,13 +6,10 @@ export const MAX_ALERT_ATTEMPTS = 10;
  */
 export const ALERT_CLAIM_SECONDS = 20 * 60;
 
-/**
- * Whether a webhook or subscriber outbox accepted the incident's down alert: 'pending', 'sending'
- * (claimed by a run), 'sent', 'failed' (gave up) or 'silent' (never alert).
- */
 export enum DownAlertState {
   Pending = 'pending',
   Sending = 'sending',
+  Historical = 'historical',
   Sent = 'sent',
   Failed = 'failed',
   Silent = 'silent',
@@ -22,12 +19,13 @@ export type DownAlert = {
   state: DownAlertState;
   attempts: number;
   claimedAt: number | null;
+  downAt?: number | null;
   run: number | null;
 };
 
 export type DownAlertEvent =
-  | { type: 'eligible'; now: number; run: number }
-  | { type: 'delivered' | 'refused' | 'deferred'; run: number }
+  | { type: 'eligible' | 'closed'; now: number; run: number }
+  | { type: 'delivered' | 'refused' | 'deferred'; run: number; kind?: 'down' | 'recovered' }
   | { type: 'reopened' };
 
 export function stepDownAlert(current: DownAlert, event: DownAlertEvent) {
@@ -37,22 +35,31 @@ export function stepDownAlert(current: DownAlert, event: DownAlertEvent) {
         next: { state: DownAlertState.Pending, attempts: 0, claimedAt: null, run: null },
         claim: false,
       };
+    case 'closed':
     case 'eligible': {
       const due =
         current.state === DownAlertState.Pending ||
-        (current.state === DownAlertState.Sending &&
+        ((current.state === DownAlertState.Sending ||
+          current.state === DownAlertState.Historical) &&
           event.now - (current.claimedAt ?? 0) >= ALERT_CLAIM_SECONDS);
       if (!due) return { next: current, claim: false };
       // A takeover cannot count an attempt because the abandoned sender's outcome is unknown.
       return {
-        next: { ...current, state: DownAlertState.Sending, claimedAt: event.now, run: event.run },
+        next: {
+          ...current,
+          state: event.type === 'closed' ? DownAlertState.Historical : DownAlertState.Sending,
+          claimedAt: event.now,
+          run: event.run,
+          ...('downAt' in current && { downAt: current.downAt ?? event.now }),
+        },
         claim: true,
       };
     }
     case 'delivered':
     case 'deferred':
     case 'refused': {
-      if (current.state !== DownAlertState.Sending || current.run !== event.run)
+      const owner = event.kind === 'recovered' ? DownAlertState.Historical : DownAlertState.Sending;
+      if (current.state !== owner || current.run !== event.run)
         return { next: current, claim: false };
       if (event.type === 'delivered')
         return { next: { ...current, state: DownAlertState.Sent }, claim: false };

@@ -76,9 +76,11 @@ function fixture(): HubView {
 }
 function stub(view: HubView) {
   const requests: string[] = [];
-  stubMonitorWorker(async (url) => {
+  stubMonitorWorker(async (url, init) => {
+    if (new Headers(init?.headers).get('X-FlareWatch-Revision') === 'one')
+      return new Response(null, { status: 204 });
     requests.push(url);
-    return Response.json(view);
+    return Response.json(view, { headers: { 'X-FlareWatch-Revision': 'one' } });
   });
   return requests;
 }

@@ -50,6 +50,26 @@ function stubHub(initial: Announcement[] = [current]) {
       announcements = [saved, ...announcements.filter((a) => a.id !== id)];
       return Response.json(saved);
     }
+    if (init?.method === 'PATCH') {
+      if (typeof init.body !== 'string') throw new Error('Expected JSON text');
+      const patch: unknown = JSON.parse(init.body);
+      if (!isJsonObject(patch) || !isValidAnnouncement(patch.fields))
+        throw new Error('Expected fields');
+      const fields = patch.fields;
+      const previous = announcements.find((a) => a.id === fields.id);
+      if (!previous || patch.expected !== previous.updatedAt)
+        return Response.json({ error: 'Conflict' }, { status: 409 });
+      const result = normalizeAnnouncement({
+        ...fields,
+        updates: isJsonObject(patch.update)
+          ? [...(previous.updates ?? []), { ...patch.update, at: new Date().toISOString() }]
+          : previous.updates,
+      });
+      if ('error' in result) return Response.json(result, { status: 400 });
+      const saved = { ...fields, ...result.value };
+      announcements = [saved, ...announcements.filter((a) => a.id !== fields.id)];
+      return Response.json(saved);
+    }
     if (init?.method === 'PUT') {
       if (typeof init.body !== 'string') throw new Error('Expected JSON text');
       const value: unknown = JSON.parse(init.body);
@@ -240,7 +260,23 @@ it('forwards only the attributed update through the Fetcher seam', async () => {
       })
     ).status,
   ).toBe(200);
-  expect(requests).toEqual([expected, expected]);
+  expect(requests).toEqual([
+    expected,
+    {
+      url: 'https://internal/announcements/ann_1',
+      method: 'PATCH',
+      body: {
+        expected: 1,
+        fields: {
+          ...current,
+          kind: 'incident',
+          status: 'monitoring',
+          updatedAt: expect.any(Number) as unknown,
+        },
+        update: expected.body,
+      },
+    },
+  ]);
 });
 
 it('preserves append refusals from the hub', async () => {

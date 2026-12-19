@@ -158,6 +158,7 @@ it('renders incident fields, monitor selection and an update in the form dialog'
       {
         id: 'incident',
         updates: {
+          expected: 1,
           title: 'API delays',
           body: 'Investigating.',
           end: null,

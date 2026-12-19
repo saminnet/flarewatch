@@ -41,9 +41,23 @@ async function fromMonitorWorker(path: string): Promise<unknown> {
 }
 
 export async function fetchHubView(): Promise<HubView> {
-  const view = await fromMonitorWorker('/view');
+  const result = await conditionalHubView(null);
+  if (!result) throw new Error('Monitor worker sent no view');
+  return result.view;
+}
+
+export async function conditionalHubView(
+  revision: string | null | undefined,
+): Promise<{ view: HubView; revision: string | null } | null> {
+  const response = await callMonitorWorker(
+    '/view',
+    revision ? { headers: { 'X-FlareWatch-Revision': revision } } : undefined,
+  );
+  if (response.status === 204 && revision) return null;
+  if (!response.ok) throw new Error(`Monitor worker /view answered ${response.status}`);
+  const view: unknown = await response.json();
   if (!isHubView(view)) throw new Error('Monitor worker sent an invalid view');
-  return view;
+  return { view, revision: response.headers.get('X-FlareWatch-Revision') };
 }
 
 /** Oldest start first. */
@@ -82,20 +96,28 @@ export class AnnouncementRefused extends Error {
   }
 }
 
-export async function appendAnnouncementUpdate(
+export async function editAnnouncement(
   id: string,
-  update: { status: string; body: string; by: string },
+  update: { status: string; body: string; by: string } | undefined,
+  edit?: { expected: number; fields: Announcement },
 ): Promise<Announcement> {
-  const response = await callMonitorWorker(`/announcements/${encodeURIComponent(id)}/updates`, {
-    method: 'POST',
-    body: JSON.stringify(update),
-  });
+  const response = await callMonitorWorker(
+    `/announcements/${encodeURIComponent(id)}${edit ? '' : '/updates'}`,
+    {
+      method: edit ? 'PATCH' : 'POST',
+      body: JSON.stringify(
+        edit
+          ? { expected: edit.expected, fields: { ...edit.fields, updates: undefined }, update }
+          : update,
+      ),
+    },
+  );
   const body: unknown = await response.json().catch(() => null);
   if (response.status === 400 || response.status === 404 || response.status === 409) {
     if (isJsonObject(body) && typeof body.error === 'string')
       throw new AnnouncementRefused(body.error, response.status);
   }
-  if (!response.ok) throw new Error(`Appending announcement update answered ${response.status}`);
+  if (!response.ok) throw new Error(`Editing announcement answered ${response.status}`);
   if (!isValidAnnouncement(body)) throw new Error('Monitor worker sent an invalid announcement');
   return body;
 }

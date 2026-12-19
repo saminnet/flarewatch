@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { render } from '@testing-library/react';
+import { UptimeCalendar } from '@/components/uptime-calendar/uptime-calendar';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type { StatusView } from '@flarewatch/shared';
 
@@ -51,3 +52,38 @@ describe('StatusBar', () => {
     expect(mobile).toEqual(desktop.slice(-mobile.length));
   });
 });
+
+it.each(['bar', 'calendar'])(
+  'keeps the open %s day current and closes when it leaves the series',
+  async (kind) => {
+    const ui = (error: string, at: number) => {
+      const value: StatusView = {
+        lastUpdate: at,
+        monitors: {
+          api: {
+            status: 'down',
+            startedAt: NOW - 2 * DAY,
+            incidents: [{ start: [NOW - 120], error: [error] }],
+          },
+        },
+      };
+      return kind === 'bar' ? (
+        <StatusBar monitorId="api" state={value} />
+      ) : (
+        <UptimeCalendar
+          state={value}
+          selectedMonth="2025-01"
+          monitors={[{ id: 'api', name: 'API', method: 'GET' }]}
+        />
+      );
+    };
+    const { rerender } = render(ui('Timeout', NOW));
+    fireEvent.click(screen.getByRole('button', { name: /uptime on Jan 15, 2025/ }));
+    expect(screen.getByRole('dialog').textContent).toContain('Timeout');
+    rerender(ui('Refused', NOW + 60));
+    expect(screen.getByRole('dialog').textContent).toContain('Refused');
+    expect(screen.getByRole('dialog').textContent).toContain('12:01');
+    rerender(ui('Offline', NOW + 91 * DAY));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  },
+);

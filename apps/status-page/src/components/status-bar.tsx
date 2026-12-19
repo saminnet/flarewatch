@@ -60,8 +60,12 @@ interface StatusBarProps {
 }
 
 export function StatusBar({ monitorId, monitorName, state }: StatusBarProps) {
-  const [selectedDay, setSelectedDay] = useState<DailyStatusData | null>(null);
+  const [selectedDate, setSelectedDate] = useState<number | null>(null);
   const dailyStatus = generateDailyStatus(monitorId, state);
+  const selectedDay = dailyStatus.find(
+    (day) => day.date.getTime() === selectedDate && day.incidents.length > 0,
+  );
+  if (selectedDate !== null && !selectedDay) setSelectedDate(null);
 
   const { ref, width, isReady } = useContainerWidth();
 
@@ -73,7 +77,7 @@ export function StatusBar({ monitorId, monitorName, state }: StatusBarProps) {
 
   function handleDayClick(day: DailyStatusData) {
     if (day.downtime > 0 && day.incidents.length > 0) {
-      setSelectedDay(day);
+      setSelectedDate(day.date.getTime());
     }
   }
 
@@ -101,7 +105,7 @@ export function StatusBar({ monitorId, monitorName, state }: StatusBarProps) {
         ))}
       </div>
 
-      <Dialog open={!!selectedDay} onOpenChange={(open) => !open && setSelectedDay(null)}>
+      <Dialog open={!!selectedDay} onOpenChange={(open) => !open && setSelectedDate(null)}>
         <DialogContent>
           <DialogHeader>
             <div className="flex items-center justify-between">

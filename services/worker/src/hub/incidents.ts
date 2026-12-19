@@ -395,7 +395,7 @@ export class Incidents {
       `UPDATE incidents SET end_at = NULL, reopened_at = ?, relapsed_at = NULL, starts = ?, errors = ?,
          acked_at = NULL, acked_by = NULL,
          subscriber_notified = ?, subscriber_recovered = ?, error_alerts = ?, error_due = ?,
-         reminders = ?, alert_attempts = ?, alert = ?, alert_claimed_at = ?, alert_run = ?
+         reminders = ?, alert_attempts = ?, alert = ?, alert_claimed_at = ?, alert_run = ?, down_at = ?
        WHERE id = ?`,
       now,
       JSON.stringify(reopened.start),
@@ -409,6 +409,7 @@ export class Incidents {
       down.state,
       down.claimedAt,
       down.run,
+      down.downAt ?? null,
       row.id,
     );
     this.setNewest(monitorId, reopened, true);

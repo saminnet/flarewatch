@@ -409,7 +409,7 @@ describe('MonitorHub heartbeat state', () => {
     });
   });
 
-  it('keeps a ping and changes the status at the next check run', () => {
+  it('updates the live signal at ping and closes the incident at the next check run', () => {
     const { hub } = createHub();
     hub.ping(job, 'fail', T0, 'disk full');
     hub.record(T0 + 1, [{ monitor: job }]);
@@ -419,7 +419,7 @@ describe('MonitorHub heartbeat state', () => {
     expect(hub.view().monitors.backup).toMatchObject({
       status: 'down',
       heartbeat: {
-        status: 'down',
+        status: 'up',
         lastSuccess: T0 + 30,
         runs: [{ outcome: 'fail' }, { outcome: 'ok' }],
       },

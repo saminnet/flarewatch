@@ -10,14 +10,21 @@ All notable changes to FlareWatch will be documented in this file.
 
 ### Fixed
 
+- Overlapping checks now use millisecond start times so an older result cannot replace a newer one in the same second.
+- Interrupted runs can retry incident callbacks and expiry warnings. If an outage ends before FlareWatch can confirm the down alert, it reports the recovery instead of a current outage. See [alert retries](docs/alerts.md) for when a receiver can get a duplicate.
+- Subscriber mail checks consent again before each send. A subscriber who leaves a queued batch no longer receives the retry.
+- Heartbeat history uses the same deadline as the running job. A completion ping ends the running state without waiting for the next check.
+- Announcement edits now save the fields and incident update together. A stale edit cannot restore a deleted announcement.
+- The status page reports failed sign-outs and lets you retry. Open incident details refresh with the page.
+- If a release publishes but the site rebuild fails, rerun the release workflow on the same commit to retry the rebuild.
 - A late heartbeat run's "Received X late" no longer changes when a monitor's period or grace changes. The worker now records how late a run was when it arrives; runs recorded before the upgrade show when they completed instead.
 
 ### Changed
 
 - The status page's browser bundle no longer includes the config schemas, which saves about 24 KB (7 KB gzipped) of JavaScript.
 - Scheduled checks can [send an alert](docs/alerts.md#when-alerts-go-out) before unrelated checks finish. Up to four destinations can receive alerts at once. The check interval stays the same. During outages, early alerts can add hub requests, reads and writes.
-- Public status pages now let cached results expire when the next refresh window opens. This can add a hub read near a refresh. [Worker logs](docs/deploy.md#timing-in-worker-logs) show how long checks, alert delivery and status reads take.
-- The hub upgrades early alert storage automatically. Before you roll back, read the [downgrade instructions](docs/deploy.md#rolling-back-early-alert-storage). Version 3.7.0 cannot read pending early alerts.
+- Public status pages now let cached results expire when the next refresh window opens. Each server read checks the hub for operator edits, even on a cache hit. A matching revision needs no database read. [Worker logs](docs/deploy.md#timing-in-worker-logs) show how long checks, alert delivery and status reads take.
+- The hub upgrades early alert storage automatically. Version 3.7.0 cannot read pending early alerts. If you need to undo a change, [keep the upgraded hub and schema](docs/deploy.md#rolling-back-early-alert-storage).
 
 ## 3.7.0 - 2026-11-28
 

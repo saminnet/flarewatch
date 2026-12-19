@@ -22,7 +22,9 @@ export function matrixTemplate(ctx: TemplateContext): TemplateOutput {
   lines.push(stripControlChars(ctx.targetUrl));
 
   // Matrix drops room events that reuse a transaction id, so each notification needs its own.
-  const txnId = encodeURIComponent(`${ctx.incidentKey}-${up ? 'up' : 'down'}-${ctx.timestampIso}`);
+  const txnId = encodeURIComponent(
+    ctx.deliveryKey ?? `${ctx.incidentKey}-${up ? 'up' : 'down'}-${ctx.timestampIso}`,
+  );
   const url = new URL(ctx.webhookUrl);
   url.pathname += `${url.pathname.endsWith('/') ? '' : '/'}${txnId}`;
 

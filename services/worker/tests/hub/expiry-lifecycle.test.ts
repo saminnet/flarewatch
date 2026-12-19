@@ -12,7 +12,11 @@ it('replays captured expiry acceptance, date changes, deferral and stored warnin
     for (const entry of capturedLifecycle(name)) {
       for (const alert of entry.alerts ?? []) {
         if (alert.kind === 'expiry')
-          receipts.set(alert.run, { state: ExpiryReceiptState.Recorded, run: alert.run });
+          receipts.set(alert.run, {
+            state: ExpiryReceiptState.Claimed,
+            until: 1200,
+            run: alert.run,
+          });
       }
       for (const outcome of entry.outcomes ?? []) {
         if (outcome.kind !== 'expiry') continue;
@@ -20,7 +24,7 @@ it('replays captured expiry acceptance, date changes, deferral and stored warnin
           type: outcome.deferred ? 'deferred' : 'delivered',
           run: outcome.run,
         });
-        expect(transition.effect).toBe(outcome.deferred ? 'delete' : 'none');
+        expect(transition.effect).toBe(outcome.deferred ? 'delete' : 'accept');
         expect(transition.next.state).toBe(
           outcome.deferred ? ExpiryReceiptState.Absent : ExpiryReceiptState.Recorded,
         );
@@ -39,32 +43,32 @@ it('replays refused receipts, stale owners and accepted retries', () => {
     string,
   ][] = [
     [
-      { state: ExpiryReceiptState.Recorded, run: 1 },
+      { state: ExpiryReceiptState.Claimed, until: 1200, run: 1 },
       'refused',
       1,
       { state: ExpiryReceiptState.RetryWaiting, run: 1, retryRun: 61 },
       'wait',
     ],
     [
-      { state: ExpiryReceiptState.Recorded, run: 61 },
+      { state: ExpiryReceiptState.Claimed, until: 1200, run: 61 },
       'refused',
       1,
-      { state: ExpiryReceiptState.Recorded, run: 61 },
+      { state: ExpiryReceiptState.Claimed, until: 1200, run: 61 },
       'none',
     ],
     [
-      { state: ExpiryReceiptState.Recorded, run: 61 },
+      { state: ExpiryReceiptState.Claimed, until: 1200, run: 61 },
       'refused',
       61,
       { state: ExpiryReceiptState.RetryWaiting, run: 61, retryRun: 121 },
       'wait',
     ],
     [
-      { state: ExpiryReceiptState.Recorded, run: 121 },
+      { state: ExpiryReceiptState.Claimed, until: 1200, run: 121 },
       'delivered',
       121,
       { state: ExpiryReceiptState.Recorded, run: 121 },
-      'none',
+      'accept',
     ],
     [
       { state: ExpiryReceiptState.Absent },

@@ -205,8 +205,6 @@ export async function drainSubscribers(
   fetcher: typeof fetch = fetch,
 ): Promise<void> {
   const cloudflare = settings.provider === 'cloudflare';
-  // Resend reserves a batch's quota before the send. Cloudflare counts each message as it goes out.
-  const reserved = (messages: number) => (cloudflare ? 0 : messages);
   const sender = cloudflare
     ? env.SUBSCRIBER_EMAIL && cloudflareSender(env.SUBSCRIBER_EMAIL)
     : env.RESEND_API_KEY && resendSender(env.RESEND_API_KEY, fetcher);
@@ -271,15 +269,6 @@ export async function drainSubscribers(
     const limit = row.kind === 'confirm' ? Math.ceil(cap / 2) : cap;
     const available = Math.max(0, limit - used);
     let batch = state.batch;
-    // Resend forgets idempotency keys after 24 hours. Never replay an ambiguous older send.
-    if (!cloudflare && batch && now - batch.preparedAt >= 23 * 3600) {
-      finishBatch(sql, row, state);
-      console.error('Expired ambiguous subscriber batch', {
-        event: row.id,
-        batch: state.batchIndex,
-      });
-      continue;
-    }
     if (exhausted) {
       await storage.setAlarm(tomorrow * 1000);
       return;
@@ -320,44 +309,56 @@ export async function drainSubscribers(
         body: JSON.stringify(messages),
         lastId: recipients[recipients.length - 1]!.id,
         size: messages.length,
-        preparedAt: now,
+        preparedAt: cloudflare ? now : null,
         day,
       };
       state = stepOutbox(state, { type: 'batch built', batch });
-      saveBatch(sql, row.id, state, day, used + reserved(batch.size));
-    } else if (batch.day !== day) {
-      const remaining = batch.size - batch.sent;
-      // Resend replays a batch whole under one key. One that a lowered cap can never fit would
-      // hold every later message, so it gives way. Cloudflare sends one message at a time and
-      // spreads the batch over as many days as it takes.
-      if (!cloudflare && remaining > limit) {
-        finishBatch(sql, row, state);
-        console.error('Subscriber batch larger than the daily cap skipped', {
-          event: row.id,
-          batch: state.batchIndex,
-          size: remaining,
-          cap: limit,
-        });
-        continue;
-      }
-      if (available < (cloudflare ? 1 : remaining)) {
-        await storage.setAlarm(tomorrow * 1000);
-        return;
-      }
-      state = stepOutbox(state, { type: 'day changed', day });
-      batch = state.batch!;
-      saveBatch(sql, row.id, state, day, used + reserved(remaining));
+      if (cloudflare) writeOutbox(sql, row.id, state);
     }
     // Arm the next attempt before network I/O, including a process death or exhausted platform retries.
     await storage.setAlarm((now + Math.min(3600, 30 * 2 ** Math.min(state.attempts, 7))) * 1000);
+    let spent = used;
+    const previous = batch.preparedAt;
     try {
       const messages = z.array(subscriberMessageSchema).parse(parseJson(batch.body));
       const key = `subscribers/${subscriberInstallId(sql)}/${row.id}/${state.batchIndex}`;
+      // Subscriber ids never repeat. A new signup cannot fall inside a frozen batch.
+      const consent = (to: string[], lastId: number) => {
+        if (to.length !== 1) return false;
+        const email = to[0]!;
+        return row.kind === 'confirm'
+          ? sql.exec(
+              "SELECT 1 FROM subscribers WHERE email=? AND id=? AND state='pending' AND created_at>?",
+              email,
+              lastId,
+              clock() - PENDING_SECONDS,
+            ).length > 0
+          : sql.exec(
+              "SELECT 1 FROM subscribers WHERE email=? AND id>? AND id<=? AND state='confirmed' AND confirmed_at<=?",
+              email,
+              row.sent_to,
+              lastId,
+              row.created_at,
+            ).length > 0;
+      };
       if (cloudflare) {
-        let spent = used;
+        // Keep a small cursor instead of rewriting every message after each success.
+        // Confirmations can yield to incident mail, so the two queues have separate heads.
+        const cursorKey =
+          row.kind === 'confirm' ? 'subscriber_confirm_cursor' : 'subscriber_alert_cursor';
+        const [progress] = sql.exec<{ sent: number }>(
+          "SELECT json_extract(value,'$.sent') AS sent FROM meta WHERE key=? AND json_extract(value,'$.id')=? AND json_extract(value,'$.batch')=?",
+          cursorKey,
+          row.id,
+          state.batchIndex,
+        );
+        while (batch.sent < (progress?.sent ?? 0)) {
+          state = stepOutbox(state, { type: 'advance recipient' });
+          batch = state.batch!;
+        }
         while (batch.sent < messages.length) {
           const sendNow = clock();
-          if (Math.floor(sendNow / PENDING_SECONDS) !== batch.day) {
+          if (Math.floor(sendNow / PENDING_SECONDS) !== day) {
             await storage.setAlarm((sendNow + 30) * 1000);
             return;
           }
@@ -365,13 +366,74 @@ export async function drainSubscribers(
             await storage.setAlarm(tomorrow * 1000);
             return;
           }
-          await sender.send(messages.slice(batch.sent, batch.sent + 1), key);
-          spent++;
-          state = stepOutbox(state, { type: 'recipient sent' });
+          const message = messages[batch.sent]!;
+          const submit = consent(message.to, batch.lastId);
+          if (submit) {
+            // Reserve quota, not progress. A missing reply can still mean the provider sent mail.
+            setMeta(sql, 'subscriber_sends', JSON.stringify({ day, count: spent + 1 }));
+            await sender.send([message], key);
+            spent++;
+          }
+          const advanced = stepOutbox(state, { type: 'advance recipient' });
+          const receipt = { id: row.id, batch: state.batchIndex, sent: advanced.batch!.sent };
+          setMeta(sql, cursorKey, JSON.stringify(receipt));
+          state = advanced;
           batch = state.batch!;
-          saveBatch(sql, row.id, state, batch.day, spent);
         }
-      } else await sender.send(messages, key);
+      } else {
+        const lastId = batch.lastId;
+        const active = messages.filter((message) => consent(message.to, lastId));
+        if (!active.length) {
+          finishBatch(sql, row, state);
+          continue;
+        }
+        if (active.length !== messages.length) {
+          const body = JSON.stringify(active);
+          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
+          const suffix = Array.from(new Uint8Array(digest), (byte) =>
+            byte.toString(16).padStart(2, '0'),
+          ).join('');
+          state = stepOutbox(state, {
+            type: 'recipients changed',
+            body,
+            size: active.length,
+            key: key + '/' + suffix,
+          });
+          writeOutbox(sql, row.id, state);
+          continue;
+        }
+        const sendNow = clock();
+        if (Math.floor(sendNow / PENDING_SECONDS) !== day) return;
+        if (previous !== null && sendNow - previous >= 23 * 3600) {
+          finishBatch(sql, row, state);
+          console.error('Expired ambiguous subscriber batch', {
+            event: row.id,
+            batch: state.batchIndex,
+          });
+          continue;
+        }
+        if (state.status === OutboxStatus.Prepared || batch.day !== day) {
+          if (batch.size > limit) {
+            finishBatch(sql, row, state);
+            console.error('Subscriber batch larger than the daily cap skipped', {
+              event: row.id,
+              batch: state.batchIndex,
+              size: batch.size,
+              cap: limit,
+            });
+            continue;
+          }
+          if (available < batch.size) {
+            writeOutbox(sql, row.id, state);
+            await storage.setAlarm(tomorrow * 1000);
+            return;
+          }
+          const reserved = stepOutbox(state, { type: 'reserve', day, now: sendNow });
+          saveBatch(sql, row.id, reserved, day, used + batch.size);
+          state = reserved;
+        }
+        await sender.send(active, batch.key ?? key);
+      }
       finishBatch(sql, row, state);
     } catch (error) {
       if (error instanceof SubscriberSendError && error.action === 'skip batch') {
@@ -380,19 +442,26 @@ export async function drainSubscribers(
         continue;
       }
       if (error instanceof SubscriberSendError && error.action === 'next day') {
-        setMeta(sql, 'subscriber_sends', JSON.stringify({ day, count: used, exhausted: true }));
+        sql.transaction(() => {
+          setMeta(sql, 'subscriber_sends', JSON.stringify({ day, count: spent, exhausted: true }));
+          writeOutbox(
+            sql,
+            row.id,
+            stepOutbox(
+              state,
+              cloudflare ? { type: 'batch failed' } : { type: 'batch deferred', previous },
+            ),
+          );
+        });
         await storage.setAlarm(tomorrow * 1000);
-        writeOutbox(
-          sql,
-          row.id,
-          stepOutbox(
-            state,
-            cloudflare ? { type: 'batch failed' } : { type: 'batch deferred', until: tomorrow },
-          ),
-        );
         console.error('Subscriber send failed', { event: row.id, cause: String(error) });
         return;
       }
+      if (
+        cloudflare &&
+        (error instanceof SubscriberSendError || error instanceof PermanentSubscriberError)
+      )
+        setMeta(sql, 'subscriber_sends', JSON.stringify({ day, count: spent }));
       if (error instanceof PermanentSubscriberError) {
         writeOutbox(sql, row.id, stepOutbox(state, { type: 'row finished' }));
         console.error('Permanent subscriber send failure', { event: row.id, cause: String(error) });
