@@ -2,29 +2,32 @@
 
 All notable changes to FlareWatch will be documented in this file.
 
-## Unreleased
+## 3.8.0 - 2026-12-19
 
 ### Added
 
-- Individual operator alerts for a failed heartbeat job include the exit code from a nonzero exit-code ping (`Job reported failure: exit N`) on every webhook and email destination by default. For `/fail` message bodies, destinations keep the generic `Job reported failure` unless they opt in with `includeFailureMessage: true` (on `notification.webhook`, `notification.email`, `FLAREWATCH_WEBHOOKS`, or `FLAREWATCH_ALERT_EMAILS`), which appends the message collapsed to one line. Individual reminders follow the same rules. Grouped summaries omit exit codes and failure messages. The status page keeps the generic `Job reported failure`, and subscriber emails never include the exit code or message.
+- Individual operator alerts for a failed heartbeat job include the exit code from a nonzero exit-code ping (`Job reported failure: exit N`) on every webhook and email destination by default. For `/fail` message bodies, destinations keep the generic `Job reported failure` unless they opt in with `includeFailureMessage: true` (on `notification.webhook`, `notification.email`, `FLAREWATCH_WEBHOOKS`, or `FLAREWATCH_ALERT_EMAILS`), which appends the message collapsed to one line. Individual reminders follow the same rules. Grouped summaries omit exit codes and failure messages. The status page keeps the generic `Job reported failure`, and subscriber emails never include the exit code or message. ([#134](https://github.com/saminnet/flarewatch/pull/134))
 
 ### Fixed
 
-- Overlapping checks now use millisecond start times so an older result cannot replace a newer one in the same second.
-- Interrupted runs can retry incident callbacks and expiry warnings. If an outage ends before FlareWatch can confirm the down alert, it reports the recovery instead of a current outage. See [alert retries](docs/alerts.md) for when a receiver can get a duplicate.
-- Subscriber mail checks consent again before each send. A subscriber who leaves a queued batch no longer receives the retry.
-- Heartbeat history uses the same deadline as the running job. A completion ping ends the running state without waiting for the next check.
-- Announcement edits now save the fields and incident update together. A stale edit cannot restore a deleted announcement.
-- The status page reports failed sign-outs and lets you retry. Open incident details refresh with the page.
-- If a release publishes but the site rebuild fails, rerun the release workflow on the same commit to retry the rebuild.
-- A late heartbeat run's "Received X late" no longer changes when a monitor's period or grace changes. The worker now records how late a run was when it arrives; runs recorded before the upgrade show when they completed instead.
+- Overlapping checks now use millisecond start times so an older result cannot replace a newer one in the same second. ([#139](https://github.com/saminnet/flarewatch/pull/139))
+- Interrupted runs can retry incident callbacks and expiry warnings. If an outage ends before FlareWatch can confirm the down alert, it reports the recovery instead of a current outage. See [alert retries](docs/alerts.md) for when a receiver can get a duplicate. ([#139](https://github.com/saminnet/flarewatch/pull/139))
+- Subscriber mail checks consent again before each send. A subscriber who leaves a queued batch no longer receives the retry. ([#139](https://github.com/saminnet/flarewatch/pull/139))
+- Heartbeat history uses the same deadline as the running job. A completion ping ends the running state without waiting for the next check. ([#139](https://github.com/saminnet/flarewatch/pull/139))
+- Announcement edits now save the fields and incident update together. A stale edit cannot restore a deleted announcement. ([#139](https://github.com/saminnet/flarewatch/pull/139))
+- The status page reports failed sign-outs and lets you retry. Open incident details refresh with the page. ([#139](https://github.com/saminnet/flarewatch/pull/139))
+- If a release publishes but the site rebuild fails, rerun the release workflow on the same commit to retry the rebuild. ([#139](https://github.com/saminnet/flarewatch/pull/139))
+- A late heartbeat run's "Received X late" no longer changes when a monitor's period or grace changes. The worker now records how late a run was when it arrives; runs recorded before the upgrade show when they completed instead. ([#136](https://github.com/saminnet/flarewatch/pull/136))
 
 ### Changed
 
-- The status page's browser bundle no longer includes the config schemas, which saves about 24 KB (7 KB gzipped) of JavaScript.
-- Scheduled checks can [send an alert](docs/alerts.md#when-alerts-go-out) before unrelated checks finish. Up to four destinations can receive alerts at once. The check interval stays the same. During outages, early alerts can add hub requests, reads and writes.
-- Public status pages now let cached results expire when the next refresh window opens. Each server read checks the hub for operator edits, even on a cache hit. A matching revision needs no database read. [Worker logs](docs/deploy.md#timing-in-worker-logs) show how long checks, alert delivery and status reads take.
-- The hub upgrades early alert storage automatically. Version 3.7.0 cannot read pending early alerts. If you need to undo a change, [keep the upgraded hub and schema](docs/deploy.md#rolling-back-early-alert-storage).
+- The status page's browser bundle no longer includes the config schemas, which saves about 24 KB (7 KB gzipped) of JavaScript. ([#135](https://github.com/saminnet/flarewatch/pull/135))
+- Scheduled checks can [send an alert](docs/alerts.md#when-alerts-go-out) before unrelated checks finish. Up to four destinations can receive alerts at once. The check interval stays the same. During outages, early alerts can add hub requests, reads and writes. ([#137](https://github.com/saminnet/flarewatch/pull/137))
+- Public status pages now let cached results expire when the next refresh window opens. Each server read checks the hub for operator edits, even on a cache hit. A matching revision needs no database read. [Worker logs](docs/deploy.md#timing-in-worker-logs) show how long checks, alert delivery and status reads take. ([#137](https://github.com/saminnet/flarewatch/pull/137), [#139](https://github.com/saminnet/flarewatch/pull/139))
+- The hub upgrades early alert storage automatically. Version 3.7.0 cannot read pending early alerts. If you need to undo a change, [keep the upgraded hub and schema](docs/deploy.md#rolling-back-early-alert-storage). ([#137](https://github.com/saminnet/flarewatch/pull/137), [#139](https://github.com/saminnet/flarewatch/pull/139))
+
+- Updated TanStack and React types and refreshed the lockfile. Run `vp install` after you pull. ([#133](https://github.com/saminnet/flarewatch/pull/133), [#132](https://github.com/saminnet/flarewatch/pull/132), [#123](https://github.com/saminnet/flarewatch/pull/123))
+- pnpm now waits three days before it selects new dependency releases, with the existing exceptions for development tools. ([#138](https://github.com/saminnet/flarewatch/pull/138))
 
 ## 3.7.0 - 2026-11-28
 
