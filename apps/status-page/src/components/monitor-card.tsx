@@ -177,11 +177,11 @@ function HeartbeatBody({
   return (
     <>
       <div className="mb-2 flex items-baseline justify-between gap-2">
-        <h2 className="text-xs font-medium text-muted-foreground">
+        <h2 className="text-xs font-medium whitespace-nowrap text-muted-foreground">
           {runCount === 0 ? 'Runs' : `Last ${runCount} ${runCount === 1 ? 'run' : 'runs'}`}
         </h2>
         {schedule !== undefined && (
-          <span className="text-xs text-muted-foreground">
+          <span className="text-end text-xs text-muted-foreground wrap-anywhere">
             {schedule}
             {monitor.graceSeconds ? `, ${formatCadence(monitor.graceSeconds)} grace` : ''}
           </span>

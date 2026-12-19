@@ -1,4 +1,4 @@
-import type { ScheduleFields } from '@flarewatch/shared';
+import type { ScheduleFields } from '@flarewatch/shared/schedule';
 import {
   DEFAULT_TIMEZONE,
   formatDateTime,
@@ -164,7 +164,6 @@ export function formatCadence(seconds: number): string {
   return `${seconds}s`;
 }
 
-/** The heartbeat schedule as the card header reads it, or undefined when the monitor has none. */
 export function scheduleLabel({
   periodSeconds,
   cron,

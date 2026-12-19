@@ -535,6 +535,14 @@ describe('config validation', () => {
       { periodSeconds: undefined, cron: '0 10 * * 3', timezone: 'Mars/Base' },
       'timezone is not a valid IANA zone',
     ],
+    [
+      { periodSeconds: undefined, cron: '0 10 * * 3', timezone: '-05:00' },
+      'timezone is not a valid IANA zone',
+    ],
+    [
+      { periodSeconds: undefined, cron: '0 10 * * 3', timezone: '+02' },
+      'timezone is not a valid IANA zone',
+    ],
     [{ timezone: 'UTC' }, 'timezone needs cron'],
     [{ periodSeconds: undefined, cron: '0 10 * *' }, 'cron must have 5 fields'],
     [{ periodSeconds: undefined, cron: '' }, 'cron must have 5 fields'],

@@ -335,6 +335,8 @@ export type HeartbeatRun = {
 export const HEARTBEAT_RUN_HISTORY = 90;
 
 export type HeartbeatSignal = {
+  // The due time cannot be recovered from the miss deadline after grace changes.
+  lastMissDue?: number;
   lastSuccess?: number;
   lastFail?: number;
   lastStart?: number;

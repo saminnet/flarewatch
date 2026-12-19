@@ -2,12 +2,17 @@
 
 All notable changes to FlareWatch will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- Heartbeat monitors now accept a [cron schedule](docs/monitors.md#cron-schedules) and an optional time zone instead of a fixed interval. Existing `periodSeconds` schedules work as before. ([#140](https://github.com/saminnet/flarewatch/pull/140))
+
 ## 3.8.0 - 2026-12-19
 
 ### Added
 
 - Individual operator alerts for a failed heartbeat job include the exit code from a nonzero exit-code ping (`Job reported failure: exit N`) on every webhook and email destination by default. For `/fail` message bodies, destinations keep the generic `Job reported failure` unless they opt in with `includeFailureMessage: true` (on `notification.webhook`, `notification.email`, `FLAREWATCH_WEBHOOKS`, or `FLAREWATCH_ALERT_EMAILS`), which appends the message collapsed to one line. Individual reminders follow the same rules. Grouped summaries omit exit codes and failure messages. The status page keeps the generic `Job reported failure`, and subscriber emails never include the exit code or message. ([#134](https://github.com/saminnet/flarewatch/pull/134))
-- Heartbeat monitors accept a five-field `cron` schedule and optional IANA `timezone` (defaulting to `UTC`) instead of `periodSeconds`. Due times, missed runs and the status page follow the cron schedule. See [Cron schedules](docs/monitors.md#cron-schedules).
 
 ### Fixed
 

@@ -2,12 +2,10 @@ import { Cron } from 'croner';
 import { knownZone } from './maintenance';
 import { DEFAULT_TIMEZONE } from './utils';
 
-/** When a heartbeat is due: every `periodSeconds`, or at the times a five-field `cron` names in `timezone`. */
 export type HeartbeatSchedule =
   | { periodSeconds: number; cron?: never; timezone?: never }
   | { cron: string; timezone?: string; periodSeconds?: never };
 
-/** Raw schedule fields as they appear on a config or public monitor object. */
 export type ScheduleFields = {
   periodSeconds?: number | undefined;
   cron?: string | undefined;
@@ -16,7 +14,6 @@ export type ScheduleFields = {
 
 const CRON_FIELDS = 5;
 
-/** Any date works: a five-field expression has no year, so whether it ever fires doesn't depend on it. */
 const REACHABILITY_REFERENCE = new Date('2026-01-01T00:00:00Z');
 const MAX_CACHED_CRONS = 64;
 
@@ -24,12 +21,12 @@ const MAX_CACHED_CRONS = 64;
 const crons = new Map<string, Cron>();
 
 // Day of month OR day of week when both are restricted, as in Vixie cron and healthchecks.io.
-function parseCron(cron: string, timezone: string | undefined): Cron {
-  return new Cron(cron, { timezone: timezone ?? DEFAULT_TIMEZONE, domAndDow: false });
+function parseCron(cron: string, timezone = DEFAULT_TIMEZONE): Cron {
+  return new Cron(cron, { timezone, domAndDow: false });
 }
 
-function cronOf(cron: string, timezone: string | undefined): Cron {
-  const key = `${timezone ?? DEFAULT_TIMEZONE}\n${cron}`;
+function cronOf(cron: string, timezone = DEFAULT_TIMEZONE): Cron {
+  const key = `${timezone}\n${cron}`;
   let parsed = crons.get(key);
   if (!parsed) {
     if (crons.size >= MAX_CACHED_CRONS) crons.clear();
@@ -39,7 +36,6 @@ function cronOf(cron: string, timezone: string | undefined): Cron {
   return parsed;
 }
 
-/** First due time in unix seconds strictly after `afterSec`. */
 export function nextDueAfter(schedule: HeartbeatSchedule, afterSec: number): number {
   if (schedule.cron === undefined) return afterSec + schedule.periodSeconds;
   const next = cronOf(schedule.cron, schedule.timezone).nextRun(new Date(afterSec * 1000));
@@ -47,7 +43,6 @@ export function nextDueAfter(schedule: HeartbeatSchedule, afterSec: number): num
   return Math.floor(next.getTime() / 1000);
 }
 
-/** When a job that last ran at `afterSec` goes down: its next due time plus `graceSeconds`. */
 export function deadlineAfter(
   schedule: HeartbeatSchedule & { graceSeconds: number },
   afterSec: number,
@@ -88,7 +83,6 @@ export function dueTimesAfter(
   return due.reverse();
 }
 
-/** The first thing wrong with a schedule as written in the config, or null. */
 export function scheduleIssue(schedule: ScheduleFields): string | null {
   const { periodSeconds, cron, timezone } = schedule;
   if ((periodSeconds === undefined) === (cron === undefined)) {
@@ -98,7 +92,7 @@ export function scheduleIssue(schedule: ScheduleFields): string | null {
   const fields = cron.trim().split(/\s+/);
   if (fields.length !== CRON_FIELDS) return 'cron must have 5 fields';
   if (cron !== fields.join(' ')) return 'cron fields must be separated by single spaces';
-  if (timezone !== undefined && knownZone(timezone) === undefined) {
+  if (timezone !== undefined && (/^[+-]/.test(timezone) || knownZone(timezone) === undefined)) {
     return 'timezone is not a valid IANA zone';
   }
   try {

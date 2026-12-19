@@ -9,7 +9,6 @@ import type {
 
 export const DEFAULT_HTTP_TIMEOUT = 10000;
 export const DEFAULT_SSL_EXPIRY_THRESHOLD_DAYS = 30;
-/** The zone a cron schedule runs in when it names none. */
 export const DEFAULT_TIMEZONE = 'UTC';
 
 /**

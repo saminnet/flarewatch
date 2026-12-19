@@ -167,7 +167,7 @@ Pings are limited to 30 a minute per monitor, which stops a looping script. Jobs
 
 ### Cron schedules
 
-Set `cron` instead of `periodSeconds` when a job runs on a calendar schedule rather than a fixed interval. A `HEARTBEAT` monitor takes exactly one of `periodSeconds` or `cron`, and `graceSeconds` works the same way.
+Set `cron` instead of `periodSeconds` when a job runs on a calendar schedule rather than a fixed interval. Choose one or the other, not both.
 
 ```ts
 {
@@ -176,13 +176,17 @@ Set `cron` instead of `periodSeconds` when a job runs on a calendar schedule rat
   method: 'HEARTBEAT',
   cron: '0 3 * * 0', // Sundays at 03:00
   timezone: 'America/New_York', // optional IANA time zone; defaults to UTC
-  graceSeconds: 86400, // how late it may be
+  graceSeconds: 3600, // allow an hour for the job to start and finish
 }
 ```
 
-`cron` is a five-field expression (minute, hour, day of month, month, day of week), separated by single spaces with none at either end, in [croner's syntax](https://croner.56k.guru/usage/pattern/). Beyond plain cron it accepts `L` for the last day of the month (`0 9 L * *`), `5#2` for the second Friday (`0 9 * * 5#2`), `5L` for the last Friday (`0 9 * * 5L`), `?` as a wildcard (`0 9 ? * 1`), and month and day names (`0 9 * JAN MON`). `timezone` is an IANA time zone name, defaults to `UTC`, and is only allowed with `cron`.
+`cron` is a five-field expression (minute, hour, day of month, month, day of week), separated by single spaces with none at either end, in [croner's syntax](https://croner.56k.guru/usage/pattern/). Beyond plain cron it accepts `L` for the last day of the month (`0 9 L * *`), `5#2` for the second Friday (`0 9 * * 5#2`), `5L` for the last Friday (`0 9 * * 5L`), `?` as a wildcard (`0 9 ? * 1`), and month and day names (`0 9 * JAN MON`).
 
-A job's next due time is the first matching time after its last success, and it goes down once that due time plus `graceSeconds` passes. A `/start` ping gives the job at least `graceSeconds` from the start to finish: the deadline is the later of the due time plus grace and the start plus grace. Missed runs are recorded one per missed due time, as for periods. The status page shows the expression, time zone and grace, for example `0 3 * * 0 (America/New_York), 24h grace`.
+Use an IANA name such as `America/New_York` for `timezone`. It defaults to `UTC`. Numeric offsets such as `-05:00` are not valid. Only cron schedules accept a time zone.
+
+After each success, FlareWatch expects the next success at the first matching time. **Include the job's runtime in `graceSeconds`.** The report above is due on Sunday at 03:00 local time. If it starts on time, it must finish by 04:00. With zero grace, a ping even one second past the due time is late.
+
+A `/start` ping gives the job at least the full grace period to finish. If the report starts at 03:15, its deadline moves to 04:15. An early start never shortens the deadline. The status page shows the schedule, time zone and grace. Each missed run appears once, even if you change the grace period during an outage.
 
 When both day of month and day of week are restricted, either one matches (classic cron behavior), so `0 10 1 * 1` runs on the 1st of the month and on every Monday.
 

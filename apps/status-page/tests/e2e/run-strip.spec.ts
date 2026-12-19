@@ -71,6 +71,7 @@ test('an empty heartbeat strip and its waiting cell show once at every viewport 
   ]) {
     await page.setViewportSize(viewport);
     await page.goto('/monitors/demo_weekly_prune');
+    await expect(page.getByText('0 3 * * 0 (America/New_York), 1h grace')).toBeVisible();
 
     await expect(
       page.getByRole('group', { name: 'No run recorded yet. The first ping starts the schedule.' }),

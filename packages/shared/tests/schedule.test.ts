@@ -114,7 +114,6 @@ describe('nextDueAfter across calendar edges', () => {
   });
 
   it("accepts croner's # for the nth weekday of the month", () => {
-    // The second Friday of the month.
     expect(dueTimes('0 9 * * 5#2', 'UTC', '2026-12-01T00:00:00Z', '2027-02-01T00:00:00Z')).toEqual([
       '2026-12-11T09:00:00.000Z',
       '2027-01-08T09:00:00.000Z',

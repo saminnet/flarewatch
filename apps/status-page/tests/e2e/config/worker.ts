@@ -26,7 +26,14 @@ const heartbeat = (
 const heartbeatMonitors: HeartbeatMonitor[] = [
   heartbeat('demo_nightly_backup', 'Nightly Backup', DAY, 30 * MINUTE),
   heartbeat('demo_hourly_report', 'Hourly Report', HOUR, 5 * MINUTE),
-  heartbeat('demo_weekly_prune', 'Weekly Prune', 7 * DAY, HOUR),
+  {
+    id: 'demo_weekly_prune',
+    name: 'Weekly Prune',
+    method: 'HEARTBEAT',
+    cron: '0 3 * * 0',
+    timezone: 'America/New_York',
+    graceSeconds: HOUR,
+  },
   heartbeat('demo_index_rebuild', 'Index Rebuild', HOUR, 10 * MINUTE),
   heartbeat('demo_log_shipper', 'Log Shipper', HOUR, 5 * MINUTE),
   heartbeat('demo_nightly_compactor', 'Nightly Compactor', DAY, 30 * MINUTE),

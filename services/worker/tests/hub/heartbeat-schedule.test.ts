@@ -1,10 +1,5 @@
 import { expect, it } from 'vite-plus/test';
-import {
-  HEARTBEAT_RUN_HISTORY,
-  nextDueAfter,
-  type HeartbeatMonitor,
-  type HeartbeatSignal,
-} from '@flarewatch/shared';
+import { HEARTBEAT_RUN_HISTORY, type HeartbeatSignal } from '@flarewatch/shared';
 import { createCronHeartbeat, createHeartbeat } from '@flarewatch/shared/testing/monitors';
 import { applyPing, evaluateHeartbeat, withMisses } from '../../src/hub/heartbeat';
 
@@ -127,75 +122,43 @@ it('keeps period misses aligned to the first deadline after a long outage', () =
   expect(misses?.slice(-1)).toEqual([170 + 60 * 1000]);
 });
 
-function stepMisses(monitor: HeartbeatMonitor, firstMiss: number, now: number): number[] {
-  const misses: number[] = [];
-  for (
-    let miss = firstMiss;
-    miss <= now;
-    miss = nextDueAfter(monitor, miss - monitor.graceSeconds) + monitor.graceSeconds
-  ) {
-    misses.push(miss);
-  }
-  return misses;
-}
-
-it('keeps the full history of misses for an irregular business-hours cron down for 3 weeks', () => {
-  const monitor = createCronHeartbeat({ cron: '0 9-17 * * 1-5' });
-  const deadline = utc('2026-12-07T10:00:00Z');
-  const now = deadline + 3 * WEEK + 30 * 60;
-  const expected = stepMisses(monitor, deadline, now).slice(-HEARTBEAT_RUN_HISTORY);
-  const { misses } = withMisses(monitor, { status: 'down', deadline }, undefined, now);
-
-  expect(expected).toHaveLength(HEARTBEAT_RUN_HISTORY);
-  expect(misses).toHaveLength(HEARTBEAT_RUN_HISTORY);
-  expect(misses).toEqual(expected);
-});
-
-it('retains 1st-of-month misses across a month boundary into a quiet stretch', () => {
-  const monitor = createCronHeartbeat({ cron: '* * 1 * *', graceSeconds: 60 });
-  const deadline = utc('2026-12-01T00:01:00Z');
-  const now = utc('2027-01-15T12:00:00Z');
-  const expected = stepMisses(monitor, utc('2027-01-01T22:31:00Z'), now);
-  const { misses } = withMisses(monitor, { status: 'down', deadline }, undefined, now);
-
-  expect(expected).toHaveLength(HEARTBEAT_RUN_HISTORY);
-  expect(misses).toEqual(expected);
-  expect(misses?.slice(-1)).toEqual([utc('2027-01-02T00:00:00Z')]);
-});
-
-it('continues cleanly from previousMisses after a long gap without holes or duplicates', () => {
+it('keeps the latest business hours across weekends, with or without prior misses', () => {
   const monitor = createCronHeartbeat({ cron: '0 9-17 * * 1-5' });
   const deadline = utc('2026-12-07T10:00:00Z');
   const down = { status: 'down' as const, deadline };
-
-  // Gap where previousMisses plus new misses exceed history, keeping part of previousMisses.
-  const midNow = deadline + 15 * DAY + 30 * 60;
-  const midAll = stepMisses(monitor, deadline, midNow);
-  const previous = midAll.slice(0, 30);
-  expect(midAll.length).toBeGreaterThan(HEARTBEAT_RUN_HISTORY);
-  expect(midAll.length - previous.length).toBeLessThan(HEARTBEAT_RUN_HISTORY);
-  expect(withMisses(monitor, down, previous, midNow).misses).toEqual(
-    midAll.slice(-HEARTBEAT_RUN_HISTORY),
+  const weekdays = [7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28];
+  const deadlines = weekdays.flatMap((day) =>
+    Array.from({ length: 9 }, (_, hour) => deadline + (day - 7) * DAY + hour * HOUR),
+  );
+  const previous = deadlines.slice(0, 30);
+  const mid = deadline + 15 * DAY + 1800;
+  const beforeGap = deadlines.filter((at) => at <= mid);
+  expect(beforeGap.length).toBeGreaterThan(HEARTBEAT_RUN_HISTORY);
+  expect(beforeGap.length - previous.length).toBeLessThan(HEARTBEAT_RUN_HISTORY);
+  expect(withMisses(monitor, down, previous, mid).misses).toEqual(
+    beforeGap.slice(-HEARTBEAT_RUN_HISTORY),
   );
 
-  // Longer gap where new misses alone exceed history, so no hole can appear after previousMisses.
-  const longNow = deadline + 3 * WEEK + 30 * 60;
-  const longAll = stepMisses(monitor, deadline, longNow);
-  expect(longAll.length - previous.length).toBeGreaterThan(HEARTBEAT_RUN_HISTORY);
-  expect(withMisses(monitor, down, previous, longNow).misses).toEqual(
-    longAll.slice(-HEARTBEAT_RUN_HISTORY),
-  );
+  const end = deadline + 3 * WEEK + 1800;
+  const all = deadlines.filter((at) => at <= end);
+  expect(all.length - previous.length).toBeGreaterThan(HEARTBEAT_RUN_HISTORY);
+  const latest = all.slice(-HEARTBEAT_RUN_HISTORY);
+  expect(latest).toHaveLength(HEARTBEAT_RUN_HISTORY);
+  expect(withMisses(monitor, down, previous, end).misses).toEqual(latest);
+  expect(withMisses(monitor, down, undefined, end).misses).toEqual(latest);
 });
 
-it('stays bounded when a long quiet gap is followed by a dense burst', () => {
-  const monitor = createCronHeartbeat({ cron: '* * * 1 *', graceSeconds: 60 });
-  const deadline = utc('2026-02-01T00:00:00Z');
-  const now = utc('2027-12-31T12:00:00Z');
-  const expected = stepMisses(monitor, utc('2027-01-31T22:31:00Z'), now);
-  const { misses } = withMisses(monitor, { status: 'down', deadline }, undefined, now);
-
-  expect(expected).toHaveLength(HEARTBEAT_RUN_HISTORY);
-  expect(misses).toEqual(expected);
+it.each([
+  ['* * 1 * *', '2026-12-01T00:01:00Z', '2027-01-15T12:00:00Z', '2027-01-02T00:00:00Z'],
+  ['* * * 1 *', '2026-02-01T00:00:00Z', '2027-12-31T12:00:00Z', '2027-02-01T00:00:00Z'],
+])('retains the final minute of every run in the last burst of %s', (cron, start, end, last) => {
+  const monitor = createCronHeartbeat({ cron, graceSeconds: 60 });
+  const down = { status: 'down' as const, deadline: utc(start) };
+  const expected = Array.from(
+    { length: HEARTBEAT_RUN_HISTORY },
+    (_, i) => utc(last) - (HEARTBEAT_RUN_HISTORY - 1 - i) * 60,
+  );
+  expect(withMisses(monitor, down, undefined, utc(end)).misses).toEqual(expected);
 });
 
 it('records a miss for a hung cron /start run at lastStart + grace followed by later fires', () => {
