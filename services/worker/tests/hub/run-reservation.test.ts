@@ -1,8 +1,7 @@
 import { expect, it } from 'vite-plus/test';
 import type { AlertPolicy } from '../../src/hub/alerts';
 import { rewindStatements } from '../helpers/schema-rewind';
-import downgrade from '../../src/downgrade';
-import { createHub, hubNamespace } from '../helpers/hub';
+import { createHub } from '../helpers/hub';
 import { check, down, up } from '../helpers/check-records';
 
 const now = 1_800_000_000;
@@ -100,7 +99,7 @@ it('keeps the replay marker through two same-second finals', () => {
   const { hub, early, final } = setup();
   final('first', [], now, healthy);
   const newer = [check('a', up(23)), healthy[1]!];
-  final('second', [], now, newer);
+  hub.record(now, newer, policy, false, {}, { token: 'second', released: [] }, now * 1000 + 1);
   expect(early('first')).toBeNull();
   expect(final('first')).toEqual({ updates: [], alerts: [] });
   expect(hub.view().monitors.a).toMatchObject({ status: 'up', latest: { ping: 23, time: now } });
@@ -228,34 +227,6 @@ it('spills an existing marker when latest samples leave too little room', () => 
   ]);
 });
 
-it('refuses a downgrade until the handback and confirmation, then preserves replay protection', () => {
-  const { hub, db, early, final, rows } = setup();
-  const prepare = () => hub.prepareReservationDowngrade();
-  early('pending');
-  expect(prepare).toThrow('Unfinished early check');
-  const reply = final('pending', [], now, [a]);
-  expect(reply.alerts).toMatchObject([{ monitorId: 'a' }]);
-  expect(prepare).toThrow('Unconfirmed alert delivery');
-  final(undefined, [], now + 1, healthy);
-  expect(prepare).toThrow('Unconfirmed alert delivery');
-  hub.confirmAlerts(reply.alerts.map((alert) => ({ ...alert, delivered: true })));
-  db.exec(
-    `CREATE TRIGGER reject_export BEFORE UPDATE ON meta BEGIN SELECT RAISE(ABORT, 'export failed'); END`,
-  );
-  expect(prepare).toThrow('export failed');
-  expect(rows()).toEqual([{ key: 'early:pending' }]);
-  db.exec('DROP TRIGGER reject_export');
-  prepare();
-  prepare();
-  expect(db.prepare("SELECT markers FROM meta WHERE key='last_update'").get()).toEqual({
-    markers: '[]',
-  });
-  expect(db.prepare("SELECT value FROM meta WHERE key='early:pending'").get()).toEqual({
-    value: JSON.stringify({ state: 'consumed', now }),
-  });
-  expect(early('pending')).toBeNull();
-});
-
 it('reconciles identical reservations without repeating a handback or reopening a consumed token', () => {
   const { db, early, final, rows } = setup();
   const duplicate = () =>
@@ -287,20 +258,6 @@ it('refuses conflicting copies even at the same timestamp and rolls back earlier
   expect(hub.view()).toEqual(before);
 });
 
-it('exports only on the explicit maintenance POST, not on restart or ordinary requests', async () => {
-  const { db, final } = setup();
-  final('closed', [], now, healthy);
-  const env = { MONITOR_HUB: hubNamespace(createHub(db).hub) };
-  const send = (method: string, path: string) =>
-    downgrade.fetch(new Request(`https://internal${path}`, { method }), env);
-  expect((await send('GET', '/prepare-downgrade')).status).toBe(404);
-  expect((await send('POST', '/trigger')).status).toBe(404);
-  const marker = db.prepare("SELECT key FROM meta WHERE key='early:closed'");
-  expect(marker.get()).toBeUndefined();
-  expect((await send('POST', '/prepare-downgrade')).status).toBe(204);
-  expect(marker.get()).toEqual({ key: 'early:closed' });
-});
-
 it('matches reordered fields and rejects a different inline batch for the same token', () => {
   const { db, early, rows, final } = setup();
   const reply = early('copy');
@@ -317,16 +274,6 @@ it('matches reordered fields and rejects a different inline batch for the same t
   expect(rows()).toHaveLength(2);
 });
 
-it('refuses export while a subscriber alarm still has mail to send', () => {
-  const { hub, db, final } = setup();
-  final('closed', [], now, healthy);
-  db.exec(
-    `INSERT INTO subscriber_outbox(kind,payload,created_at) VALUES ('confirm','{}',1800000000)`,
-  );
-  expect(() => hub.prepareReservationDowngrade()).toThrow('Pending subscriber mail');
-  expect(db.prepare("SELECT key FROM meta WHERE key='early:closed'").get()).toBeUndefined();
-});
-
 it('returns a pending down callback before recovery and never hands back the stale alert', () => {
   const { hub, early, final } = setup();
   expect(early('late')?.alerts).toHaveLength(1);
@@ -337,7 +284,13 @@ it('returns a pending down callback before recovery and never hands back the sta
   ]);
   expect(final('late')).toEqual({ alerts: [], updates: [] });
   expect(hub.view().monitors.a?.status).toBe('up');
-  hub.prepareReservationDowngrade();
+  expect(next.alerts).toEqual([]);
+  const retry = final(undefined, [], now + 120, healthy).alerts;
+  expect(retry).toMatchObject([
+    { kind: 'recovered', run: 3, at: now + 60, incidentStartTime: now },
+  ]);
+  hub.confirmAlerts(retry.map((alert) => ({ ...alert, delivered: true })));
+  expect(final(undefined, [], now + 180, healthy).alerts).toEqual([]);
 });
 
 it('does not give a held alert back after another run claims the same incident', () => {

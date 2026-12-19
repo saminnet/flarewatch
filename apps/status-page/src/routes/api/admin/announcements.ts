@@ -10,7 +10,7 @@ import {
 } from '@flarewatch/shared';
 import {
   AnnouncementRefused,
-  appendAnnouncementUpdate,
+  editAnnouncement,
   deleteAnnouncement,
   fetchAnnouncements,
   saveAnnouncement,
@@ -111,8 +111,12 @@ export const Route = createFileRoute('/api/admin/announcements')({
             };
           }
 
-          if (update && !FIELDS.some((field) => updates[field] !== undefined)) {
-            const updated = await appendAnnouncementUpdate(payload.id, update);
+          if (
+            update &&
+            updates.expected === undefined &&
+            !FIELDS.some((field) => updates[field] !== undefined)
+          ) {
+            const updated = await editAnnouncement(payload.id, update);
             await forgetCachedView();
             return Response.json(updated);
           }
@@ -142,26 +146,11 @@ export const Route = createFileRoute('/api/admin/announcements')({
             updatedAt: Date.now(),
           };
 
-          const saved = update ? await appendAnnouncementUpdate(current.id, update) : undefined;
-          if (
-            !update ||
-            FIELDS.some(
-              (field) => JSON.stringify(result.value[field]) !== JSON.stringify(current[field]),
-            )
-          )
-            await saveAnnouncement(updated);
+          const expected = updates.expected ?? current.updatedAt;
+          if (typeof expected !== 'number') return jsonError('Invalid revision', 400);
+          const saved = await editAnnouncement(current.id, update, { expected, fields: updated });
           await forgetCachedView();
-
-          return Response.json(
-            saved
-              ? {
-                  ...updated,
-                  updates: saved.updates,
-                  status: saved.status,
-                  updatedAt: saved.updatedAt,
-                }
-              : updated,
-          );
+          return Response.json(saved);
         } catch (error) {
           if (error instanceof AnnouncementRefused) return jsonError(error.message, error.status);
           console.error('Error updating announcement:', error);

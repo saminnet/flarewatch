@@ -283,7 +283,7 @@ describe('MonitorHub in workerd row budgets', () => {
     expect(expired.body).toEqual([[`${id} expiry`]]);
     expect(expired.rows.written).toBeLessThanOrEqual(8);
   }, 60_000);
-  it('writes warning state only when it changes and one claim per expiry date', async () => {
+  it('writes one claim and one acceptance per expiry date, and warning state only on change', async () => {
     const hub = 'warning-budget';
     const run = (now: number, days: number): Run => ({
       now,
@@ -315,7 +315,7 @@ describe('MonitorHub in workerd row budgets', () => {
     const clear = await alert(hub, [run(T0 + 180, 20)]);
     const after = await alert(hub, [run(T0 + 240, 20)]);
     expect(first.body).toEqual([['api expiry']]);
-    expect(first.rows.written).toBe(4);
+    expect(first.rows.written).toBe(5);
     expect(steady.rows.written).toBe(2);
     expect(clear.rows.written).toBe(3);
     expect(after.rows.written).toBe(2);
@@ -1066,7 +1066,7 @@ it('claims a subscriber-only incident once when a webhook routes another monitor
     writes.push(actual.rows.written);
     const baseline = await alert('webhook-delivered', [
       {
-        now: actual.body,
+        now: actual.body + index,
         records,
         policy: { gracePeriodSeconds: 0, skipIds: [], skipErrorChanges: false },
         subscribers: true,

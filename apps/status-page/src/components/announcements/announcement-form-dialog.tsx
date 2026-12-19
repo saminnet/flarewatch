@@ -85,6 +85,7 @@ export function AnnouncementFormDialog({
 }: AnnouncementFormDialogProps) {
   const defaults = announcementDefaults(announcement);
   const [incident, setIncident] = useState<IncidentFieldsValue>(defaults.incident);
+  const [expected] = useState(announcement?.updatedAt);
   const [title, setTitle] = useState(defaults.title);
   const [body, setBody] = useState(defaults.body);
   const [end, setEnd] = useState(defaults.end);
@@ -107,6 +108,7 @@ export function AnnouncementFormDialog({
       updateMutation.mutate({
         id: announcement.id,
         updates: {
+          ...(expected !== undefined && { expected }),
           ...toPatch(title, body, end),
           ...fields,
           ...incidentUpdate(incident),

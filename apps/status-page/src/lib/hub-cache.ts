@@ -8,7 +8,12 @@ import {
 import { initialRunStatus } from '@flarewatch/shared/initial-run';
 import { getConfig } from '@/lib/config';
 import { REFRESH_THRESHOLD_SECONDS } from '@/lib/constants';
-import { fetchHubView, fetchLatency, triggerCheckRun } from '@/lib/monitor-worker';
+import {
+  conditionalHubView,
+  fetchHubView,
+  fetchLatency,
+  triggerCheckRun,
+} from '@/lib/monitor-worker';
 import { visitorSnapshot, type Snapshot } from '@/lib/public-view';
 
 declare global {
@@ -34,13 +39,14 @@ const LATENCY_CACHE_MS = 30_000;
 const VIEW_CACHE_KEY = 'https://flarewatch-cache.invalid/visitor-view';
 const AT_HEADER = 'X-FlareWatch-At';
 /** A value and when the hub served it, so a copy from another cache keeps the first deadline. */
-type Timed<T> = { atMs: number; value: T };
+type Timed<T> = { atMs: number; value: T; revision?: string | null };
 type IsolateEntry<T> = { expiresAtMs: number; value: Promise<T> };
 const cachedLatency = new Map<string, IsolateEntry<LatencySample[]>>();
 const viewWrites = new Set<Promise<void>>();
 let viewGeneration = 0;
 type VisitorRead = { view: HubView; source: 'isolate' | 'location' | 'hub' };
-let cachedView: IsolateEntry<VisitorRead> | null = null;
+let cachedView: Timed<HubView> | null = null;
+let pendingView: IsolateEntry<VisitorRead> | null = null;
 
 function visitorExpiresAt(atMs: number, lastUpdate: number): number {
   const refreshAtMs = (lastUpdate + REFRESH_THRESHOLD_SECONDS) * 1000;
@@ -59,7 +65,8 @@ async function locationRead<T>(
     const atMs = Number(response?.headers.get(AT_HEADER));
     if (response && Number.isFinite(atMs)) {
       const value: unknown = await response.json();
-      if (valid(value)) return { atMs, value };
+      if (valid(value))
+        return { atMs, value, revision: response.headers.get('X-FlareWatch-Revision') };
     }
   } catch (error) {
     console.warn('Location cache read failed:', error);
@@ -67,13 +74,21 @@ async function locationRead<T>(
   return undefined;
 }
 
-async function locationWrite(key: string, { atMs, value }: Timed<unknown>, ttlMs: number) {
+async function locationWrite(
+  key: string,
+  { atMs, value, revision }: Timed<unknown>,
+  ttlMs: number,
+) {
   if (typeof caches === 'undefined') return;
   try {
     await caches.default.put(
       key,
       Response.json(value, {
-        headers: { 'Cache-Control': `max-age=${ttlMs / 1000}`, [AT_HEADER]: String(atMs) },
+        headers: {
+          'Cache-Control': `max-age=${ttlMs / 1000}`,
+          [AT_HEADER]: String(atMs),
+          ...(revision && { 'X-FlareWatch-Revision': revision }),
+        },
       }),
     );
   } catch (error) {
@@ -96,17 +111,51 @@ function isolateEntry<T>(
   return entry;
 }
 
-async function fetchVisitorView(): Promise<Timed<VisitorRead>> {
-  const generation = viewGeneration;
-  const cached = await locationRead(VIEW_CACHE_KEY, isVisitorView);
-  if (cached && Date.now() < visitorExpiresAt(cached.atMs, cached.value.lastUpdate)) {
-    return { atMs: cached.atMs, value: { view: cached.value, source: 'location' } };
+function readVisitorView(nowMs: number): Promise<VisitorRead> {
+  if (pendingView && nowMs < pendingView.expiresAtMs) return pendingView.value;
+  const generation = ++viewGeneration;
+  const value = Promise.resolve()
+    .then(() => loadVisitorView(nowMs, generation))
+    .finally(() => {
+      if (generation === viewGeneration) pendingView = null;
+    });
+  pendingView = { expiresAtMs: nowMs + VIEW_CACHE_MS, value };
+  return value;
+}
+
+async function loadVisitorView(nowMs: number, generation: number): Promise<VisitorRead> {
+  const local =
+    cachedView && nowMs < visitorExpiresAt(cachedView.atMs, cachedView.value.lastUpdate)
+      ? cachedView
+      : null;
+  const candidate = local ?? (await locationRead(VIEW_CACHE_KEY, isVisitorView));
+  const atMs = nowMs;
+  const cached =
+    candidate && Date.now() < visitorExpiresAt(candidate.atMs, candidate.value.lastUpdate)
+      ? candidate
+      : null;
+  const deadline = cached
+    ? visitorExpiresAt(cached.atMs, cached.value.lastUpdate)
+    : nowMs + VIEW_CACHE_MS;
+  if (pendingView && generation === viewGeneration) pendingView.expiresAtMs = deadline;
+  const result =
+    cached && !cached.revision
+      ? null
+      : await conditionalHubView(cached?.revision).catch((error: unknown) => {
+          if (!cached || generation !== viewGeneration || Date.now() >= deadline) throw error;
+          log.warn('Visitor view validation failed', { error: String(error) });
+          return null;
+        });
+  if (!result) {
+    if (!cached) throw new Error('Missing visitor view');
+    if (generation === viewGeneration) cachedView = cached;
+    return { view: cached.value, source: local ? 'isolate' : 'location' };
   }
-  const atMs = Date.now();
-  const view = await fetchHubView();
+  const { view, revision } = result;
   const snapshot = visitorSnapshot(getConfig(), view, view.maintenances, view.announcements);
   const filtered = {
     atMs,
+    revision,
     value: {
       lastUpdate: view.lastUpdate,
       monitors: snapshot.state?.monitors ?? {},
@@ -115,11 +164,12 @@ async function fetchVisitorView(): Promise<Timed<VisitorRead>> {
     },
   };
   if (generation === viewGeneration) {
+    cachedView = filtered;
     const write = locationWrite(VIEW_CACHE_KEY, filtered, VIEW_CACHE_MS);
     viewWrites.add(write);
     await write.finally(() => viewWrites.delete(write));
   }
-  return { atMs, value: { view: filtered.value, source: 'hub' } };
+  return { view: filtered.value, source: 'hub' };
 }
 
 export async function readLatency(id: string, published: boolean): Promise<LatencySample[]> {
@@ -153,6 +203,7 @@ export async function readLatency(id: string, published: boolean): Promise<Laten
 /** After an operator edit, so visitors see it without waiting out the caches. */
 export async function forgetCachedView(): Promise<void> {
   cachedView = null;
+  pendingView = null;
   viewGeneration++;
   await Promise.all(viewWrites);
   if (typeof caches === 'undefined') return;
@@ -163,20 +214,8 @@ export async function forgetCachedView(): Promise<void> {
   }
   // A read during the delete can have restored the old view from the location cache.
   cachedView = null;
-}
-
-async function readVisitorView(nowMs: number): Promise<VisitorRead> {
-  if (!cachedView || nowMs >= cachedView.expiresAtMs) {
-    const entry = isolateEntry(nowMs + VIEW_CACHE_MS, fetchVisitorView(), ({ atMs, value }) =>
-      visitorExpiresAt(atMs, value.view.lastUpdate),
-    );
-    cachedView = entry;
-    void entry.value.catch(() => {
-      if (cachedView === entry) cachedView = null;
-    });
-    return entry.value;
-  }
-  return { view: (await cachedView.value).view, source: 'isolate' };
+  pendingView = null;
+  viewGeneration++;
 }
 
 async function readHubViewWithSource(fresh: boolean): Promise<VisitorRead> {

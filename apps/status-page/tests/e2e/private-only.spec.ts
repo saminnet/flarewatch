@@ -72,6 +72,24 @@ test('the operator signs in to the full page and signs out to the sign-in page',
   await expect(page.getByText('This status page is private.')).toBeVisible();
 });
 
+test('sign-out retries when a proxy returns a page instead of revoking the session', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await signIn(page);
+  await page.getByRole('button', { name: /Account menu/ }).click();
+  await page.route(
+    '**/api/admin/session',
+    (route) => route.fulfill({ status: 200, contentType: 'text/html', body: 'Unavailable' }),
+    { times: 1 },
+  );
+  await page.getByRole('menuitem', { name: 'Sign out' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Could not confirm sign-out' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Try again' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+});
+
 async function replay(
   captured: Request,
   baseURL: string | undefined,

@@ -167,9 +167,11 @@ describe('/mcp', () => {
   beforeEach(() => {
     view = fixture();
     reads = [];
-    stubMonitorWorker(async (url) => {
+    stubMonitorWorker(async (url, init) => {
+      if (new Headers(init?.headers).get('X-FlareWatch-Revision') === 'one')
+        return new Response(null, { status: 204 });
       reads.push(url);
-      return Response.json(view);
+      return Response.json(view, { headers: { 'X-FlareWatch-Revision': 'one' } });
     });
   });
 

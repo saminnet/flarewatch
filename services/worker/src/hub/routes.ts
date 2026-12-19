@@ -1,4 +1,5 @@
 import {
+  isJsonObject,
   normalizeAnnouncement,
   readJsonUpTo,
   toStoredAnnouncement,
@@ -35,10 +36,12 @@ export async function handleHubRequest(request: Request, env: Env): Promise<Resp
     });
   }
   if (pathname === '/view' && method === 'GET') {
-    const view = await getHub(env).view();
+    const result = await getHub(env).conditionalView(request.headers.get('X-FlareWatch-Revision'));
+    if (!result) return new Response(null, { status: 204 });
+    const { view, revision } = result;
     // Older status pages strip only message from the visitor view.
     for (const monitor of Object.values(view.monitors)) delete monitor.heartbeat?.exitCode;
-    return Response.json(view);
+    return Response.json(view, { headers: { 'X-FlareWatch-Revision': revision } });
   }
   if (pathname === '/maintenances' && method === 'GET') {
     return Response.json(await getHub(env).maintenances());
@@ -95,6 +98,19 @@ async function handleAnnouncement(
 
   const id = decodeId(pathname.slice(ANNOUNCEMENT_PREFIX.length));
   if (id === null) return Response.json({ error: 'Invalid id' }, { status: 400 });
+  if (method === 'PATCH') {
+    const body = await readJsonUpTo(request, 96 * 1024).catch(() => null);
+    const fields = isJsonObject(body) && toStoredAnnouncement(body.fields);
+    if (!isJsonObject(body) || typeof body.expected !== 'number' || !fields || fields.id !== id)
+      return Response.json({ error: 'Invalid edit' }, { status: 400 });
+    const result = await getHub(env).appendAnnouncementUpdate(id, body.update, {
+      expected: body.expected,
+      fields,
+    });
+    return 'error' in result
+      ? Response.json({ error: result.error }, { status: result.status })
+      : Response.json(result.announcement);
+  }
   if (method === 'PUT') {
     const input = await readJsonUpTo(request, 64 * 1024).catch(() => null);
     const announcement = toStoredAnnouncement(input);

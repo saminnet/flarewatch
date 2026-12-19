@@ -1,3 +1,4 @@
+import { createHub } from '../helpers/hub';
 import { expect, it } from 'vite-plus/test';
 import type { HeartbeatSignal } from '@flarewatch/shared';
 import { createHeartbeat } from '@flarewatch/shared/testing/monitors';
@@ -92,3 +93,26 @@ it('tracks exitCode separately from /fail messages and clears it on /fail and su
   expect(recovered.exitCode).toBeUndefined();
   expect(recovered.message).toBeUndefined();
 });
+
+it.each([180, 185, 186])(
+  'finishes the running cell at %i against its published deadline before cron',
+  (at) => {
+    const { hub, db } = createHub();
+    const job = createHeartbeat({ periodSeconds: 60, graceSeconds: 10 });
+    hub.ping(job, 'success', 100);
+    hub.ping(job, 'start', 175);
+    hub.record(176, [{ monitor: job }]);
+    expect(hub.view().monitors[job.id]?.heartbeat).toMatchObject({
+      status: 'running',
+      deadline: 185,
+    });
+    hub.ping(job, 'success', at);
+    const heartbeat = createHub(db).hub.view().monitors[job.id]?.heartbeat;
+    expect(heartbeat?.runs?.[1]).toEqual({
+      at,
+      startedAt: 175,
+      ...(at === 186 ? { outcome: 'late', lateSec: 1 } : { outcome: 'ok' }),
+    });
+    expect(heartbeat).toMatchObject({ status: 'up', deadline: at + 70 });
+  },
+);

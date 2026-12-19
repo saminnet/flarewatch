@@ -89,6 +89,7 @@ export function useDeleteAnnouncement(callbacks?: MutationCallbacks<string>) {
 }
 
 export type AnnouncementUpdatePatch = Omit<AnnouncementConfig, 'end'> & {
+  expected?: number;
   addUpdate?: { status: NonNullable<AnnouncementConfig['status']>; body: string };
   end: string | null;
 };

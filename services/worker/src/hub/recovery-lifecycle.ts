@@ -2,28 +2,41 @@ import { ALERT_CLAIM_SECONDS } from './down-alert-lifecycle';
 
 export enum RecoveryState {
   Absent,
+  AwaitingDown,
   Queued,
   Claimed,
 }
 
 export type Recovery =
   | { state: RecoveryState.Absent }
+  | { state: RecoveryState.AwaitingDown; incident: number }
   | { state: RecoveryState.Queued; incident: number }
   | { state: RecoveryState.Claimed; incident: number; run: number; at: number };
 
 export type RecoveryEvent =
+  | { type: 'closed'; incident: number; delivery: 'sending' | 'sent' }
   | { type: 'eligible'; now: number; run: number }
   | { type: 'deferred' | 'attempted'; incident: number; run: number }
   | { type: 'cancelled' };
 
 export function stepRecovery(current: Recovery, event: RecoveryEvent) {
   switch (event.type) {
+    case 'closed':
+      return {
+        next: {
+          state: event.delivery === 'sent' ? RecoveryState.Queued : RecoveryState.AwaitingDown,
+          incident: event.incident,
+        } as const,
+        effect: 'queue' as const,
+      };
     case 'cancelled':
       return {
         next: { state: RecoveryState.Absent } as const,
         effect: current.state === RecoveryState.Absent ? ('none' as const) : ('delete' as const),
       };
     case 'eligible':
+      if (current.state === RecoveryState.AwaitingDown)
+        return { next: current, effect: 'check history' as const };
       if (
         current.state === RecoveryState.Absent ||
         (current.state === RecoveryState.Claimed && event.now - current.at < ALERT_CLAIM_SECONDS)

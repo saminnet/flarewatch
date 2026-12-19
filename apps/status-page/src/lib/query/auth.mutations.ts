@@ -55,16 +55,22 @@ export function useSignOut() {
 
   return useMutation({
     mutationFn: async (): Promise<void> => {
-      await fetch('/api/admin/session', { method: 'DELETE' });
+      const response = await fetch('/api/admin/session', { method: 'DELETE', redirect: 'error' });
+      if (response.status !== 204) throw new Error('Sign-out failed');
     },
     // Even when the request fails, drop the operator view from this tab. The
     // operator snapshot goes last: the page still reads it until it reloads.
-    onSettled: async () => {
+    onSettled: async (_, error) => {
       queryClient.removeQueries({ queryKey: qk.session });
-      await router.navigate({ to: '.', search: (prev) => ({ ...prev, view: undefined }) });
-      queryClient.removeQueries({ queryKey: qk.operatorSnapshot });
-      queryClient.removeQueries({ queryKey: qk.memberSnapshot });
-      queryClient.removeQueries({ queryKey: qk.allLatency });
+      const clearSnapshots = () => {
+        queryClient.removeQueries({ queryKey: qk.operatorSnapshot });
+        queryClient.removeQueries({ queryKey: qk.memberSnapshot });
+        queryClient.removeQueries({ queryKey: qk.allLatency });
+      };
+      if (error) return clearSnapshots();
+      await router
+        .navigate({ to: '.', search: (prev) => ({ ...prev, view: undefined }) })
+        .finally(clearSnapshots);
     },
   });
 }

@@ -29,8 +29,11 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
-      - name: Find the newest dated version in CHANGELOG.md and check it has no tag
+      - name: Find the newest dated version and its release commit
         id: version
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -44,14 +47,20 @@ jobs:
 
           VERSION=${HEADING#'## '}
           TAG="v${VERSION%% *}"
-          if [[ -n "$(git ls-remote --tags origin "refs/tags/${TAG}")" ]]; then
-            echo "${TAG} is already released."
+          TARGET=$(git ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}" | awk 'END {print $1}')
+          if [[ -z "$TARGET" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$TARGET" != "$SHA" ]]; then
             exit 0
+          else
+            # A rerun after publication still owes the site dispatch. A bare tag is not a release.
+            DRAFT=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+            test "$DRAFT" = false
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Tag the commit and publish the CHANGELOG.md section as the release notes
-        if: steps.version.outputs.tag
+        if: steps.version.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}

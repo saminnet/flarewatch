@@ -42,7 +42,7 @@ function getMonthUptimes(
 }
 
 export function UptimeCalendar({ monitors, state, selectedMonth }: UptimeCalendarProps) {
-  const [selectedDay, setSelectedDay] = useState<AggregatedDayData | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
   const ids = monitors.map((m) => m.id);
   const nameMap = new Map(monitors.map((m) => [m.id, m.name]));
@@ -60,6 +60,8 @@ export function UptimeCalendar({ monitors, state, selectedMonth }: UptimeCalenda
 
   const dataMap = new Map(aggregatedDays.map((day) => [getDateKey(day.date), day]));
 
+  const selectedDay = selectedDate === null ? null : dataMap.get(selectedDate);
+  if (selectedDate !== null && !selectedDay?.incidents.length) setSelectedDate(null);
   const monthUptimes = getMonthUptimes(calendarGrids, dataMap);
 
   const firstGrid = calendarGrids[0];
@@ -67,7 +69,7 @@ export function UptimeCalendar({ monitors, state, selectedMonth }: UptimeCalenda
   const dateRangeLabel = firstGrid && lastGrid ? `${firstGrid.label} — ${lastGrid.label}` : '';
 
   function handleDayClick(data: AggregatedDayData) {
-    setSelectedDay(data);
+    setSelectedDate(getDateKey(data.date));
   }
 
   return (
@@ -98,9 +100,9 @@ export function UptimeCalendar({ monitors, state, selectedMonth }: UptimeCalenda
       </Card>
 
       <CalendarDayModal
-        data={selectedDay}
+        data={selectedDay ?? null}
         open={!!selectedDay}
-        onOpenChange={(open) => !open && setSelectedDay(null)}
+        onOpenChange={(open) => !open && setSelectedDate(null)}
       />
     </>
   );

@@ -251,6 +251,30 @@ it('defers unsent alerts when the deadline passes within a destination and while
   expect(timing()).toMatchObject({ deliveryAttempts: 4, deliverySuccesses: 4 });
 });
 
+it.each([
+  { spent: 0, elapsed: 22_001, expected: ['a is down'] },
+  { spent: 40, elapsed: 0, expected: ['a is down', 'b is down', 'FlareWatch (2 alerts)'] },
+])(
+  'protects the trigger deadline and later alerts on Resend conflict ($spent spent)',
+  async ({ spent, elapsed, expected }) => {
+    const subjects: string[] = [];
+    const { run } = setup(
+      { webhook: { url: hook('mail'), template: 'resend' } },
+      async (_, init) => {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '') as {
+          subject: string;
+        };
+        subjects.push(body.subject);
+        vi.setSystemTime(start + elapsed);
+        return Response.json({ name: 'invalid_idempotent_request' }, { status: 409 });
+      },
+      ['a', 'b', 'c', 'd'],
+    );
+    await run({ spent, triggered: true });
+    expect(subjects).toEqual(expected.map((subject): unknown => expect.stringContaining(subject)));
+  },
+);
+
 it('keeps unused reserves available to a destination with a shorter margin', async () => {
   const release = deferred<Response>();
   const starts: string[] = [];

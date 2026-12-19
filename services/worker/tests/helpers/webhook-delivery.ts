@@ -31,7 +31,7 @@ export function decodeAlert(url: string, body: unknown): Delivered | undefined {
   const alsoLine = lines.find((line) => line.startsWith('Also down: '));
   const reasonLine = lines.find((line) => line.startsWith('Reason: '));
   const txn = decodeURIComponent(new URL(url).pathname.split('/').pop() ?? '');
-  const target = /^(.+):(\d+)-(?:up|down)-(.+)$/.exec(txn);
+  const target = /^(.+):(\d+)-(?:up|down)-([^~]+)(?:~fw-[a-f0-9]+)?$/.exec(txn);
   const startedAt = target ? Number(target[2]) : undefined;
   const at = target ? Date.parse(target[3]!) / 1000 : undefined;
   return {
@@ -43,7 +43,8 @@ export function decodeAlert(url: string, body: unknown): Delivered | undefined {
     ...(reasonLine && { reason: reasonLine.slice('Reason: '.length) }),
     alsoDown: alsoLine ? alsoLine.slice('Also down: '.length).split(', ') : [],
     message: text,
-    key: target ? txn : text,
+    // Count the same incident once across hosts, independent of each destination's retry key.
+    key: target ? txn.replace(/~fw-[a-f0-9]+$/, '') : text,
   };
 }
 

@@ -117,7 +117,6 @@ function appendRun(runs: HeartbeatRun[] | undefined, run: HeartbeatRun): Heartbe
   return next.slice(-HEARTBEAT_RUN_HISTORY);
 }
 
-/** The signal after one ping. Status and misses are left for the next check run. */
 export function applyPing(
   monitor: HeartbeatMonitor,
   signal: HeartbeatSignal,
@@ -135,8 +134,7 @@ export function applyPing(
   });
 
   if (kind === 'success') {
-    const deadline =
-      signal.lastSuccess === undefined ? undefined : deadlineAfter(monitor, signal.lastSuccess);
+    const { deadline } = evaluateHeartbeat(monitor, signal, now).heartbeat;
     const run =
       deadline !== undefined && now > deadline ? makeRun('late', now - deadline) : makeRun('ok');
     next.runs = appendRun(signal.runs, run);

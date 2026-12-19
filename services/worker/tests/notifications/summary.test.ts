@@ -19,6 +19,50 @@ const context = (
     ...(kind === 'reminder' && { reminder: 2 }),
   });
 
+it('scopes a Resend idempotency key to its recipient across retries', async () => {
+  const keys: (string | null)[] = [];
+  const hooks = ['first@example.com', 'second@example.com'].map((to) => ({
+    url: 'https://api.resend.com/emails',
+    template: 'resend' as const,
+    options: { from: 'status@example.com', to },
+  }));
+  const notifier = new WebhookNotifier(hooks, async (_url, init) => {
+    keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+    return new Response('ok');
+  });
+  const alert = { ...context('down', 'api'), deliveryId: 'one' };
+  await notifier.send(alert, 'down');
+  await notifier.send(
+    { ...alert, currentTime: alert.currentTime + 1200, downAt: alert.currentTime },
+    'down',
+  );
+  expect(keys[0]).toBeTruthy();
+  expect(keys[0]).not.toBe(keys[1]);
+  expect(keys.slice(2)).toEqual(keys.slice(0, 2));
+});
+
+it('distinguishes entries at one generic endpoint for both individual alerts and summaries', async () => {
+  const hooks = ['one', 'two'].map((room) => ({
+    url: 'https://hooks.example/send',
+    payload: { room },
+  }));
+  const keys: string[] = [];
+  const notifier = new WebhookNotifier(hooks, async (_url, init) => {
+    keys.push(new Headers(init?.headers).get('Idempotency-Key')!);
+    return new Response('ok');
+  });
+  const alert = { ...context('down', 'api'), deliveryId: 'outage' };
+  for (let i = 0; i < 2; i++) {
+    for (const hook of hooks) {
+      await notifier.send(alert, 'down', hook);
+      await notifier.sendSummary(hook, [alert, context('expiry', 'cert')]);
+    }
+  }
+  expect(keys.every(Boolean)).toBe(true);
+  expect(new Set(keys)).toHaveLength(4);
+  expect(keys.slice(4)).toEqual(keys.slice(0, 4));
+});
+
 it.each([100, 2000])(
   'bounds summaries with %i-character names and counts omitted alerts',
   async (length) => {
@@ -89,7 +133,9 @@ it.each(NOTIFICATION_TEMPLATES.filter((name) => name !== 'mattermost' && name !=
     if (template === 'zulip') expect(text).not.toContain('- Target: ');
     if (template === 'matrix') {
       await notifier.sendSummary(webhook, contexts);
-      expect(requests[0]?.url).not.toBe(requests[1]?.url);
+      expect(requests[0]?.url).toBe(requests[1]?.url);
+      await notifier.sendSummary(webhook, contexts.slice(1));
+      expect(requests[0]?.url).not.toBe(requests[2]?.url);
     }
   },
 );
