@@ -1,5 +1,6 @@
 import * as z from 'zod/mini';
 import type { CheckResultWithLocation } from './types';
+import type { HeartbeatSchedule, ScheduleFields } from './schedule';
 
 export function asTypeGuard<T>(
   schema: z.ZodMiniType<SchemaOutput<T>>,
@@ -13,11 +14,15 @@ type Prev = [never, 0, 1, 2, 3];
  * zod types every optional key as `T | undefined`, which the exact-optional types in types.ts do
  * not. Loosening a target type this way keeps `z.ZodMiniType<SchemaOutput<T>>` a real constraint:
  * a schema that drops a field or changes its type stops compiling. The depth stops the recursion
- * short of the self-referential JsonValue, which TS cannot expand.
+ * short of the self-referential JsonValue, which TS cannot expand. A schedule is either/or in the
+ * type but optional in the schema (which refines the either/or), so that guarantee does not hold
+ * for the schedule keys.
  */
 export type SchemaOutput<T, Depth extends number = 4> = Depth extends 0
   ? unknown
-  : { [K in keyof T]: SchemaOutput<T[K], Prev[Depth]> | undefined };
+  : T extends HeartbeatSchedule
+    ? SchemaOutput<Omit<T, keyof ScheduleFields>, Depth> & ScheduleFields
+    : { [K in keyof T]: SchemaOutput<T[K], Prev[Depth]> | undefined };
 
 const checkResultWithLocationSchema: z.ZodMiniType<SchemaOutput<CheckResultWithLocation>> =
   z.object({

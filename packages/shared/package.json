@@ -16,6 +16,7 @@
     "test": "vp test run"
   },
   "dependencies": {
+    "croner": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

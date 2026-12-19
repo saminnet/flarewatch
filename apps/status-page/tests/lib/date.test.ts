@@ -11,6 +11,7 @@ import {
   generateCalendarGrids,
   formatDuration,
   formatCadence,
+  scheduleLabel,
 } from '@/lib/date';
 
 describe('isValidYearMonth', () => {
@@ -139,6 +140,26 @@ describe('formatCadence', () => {
 
   it('prefers the larger unit when both divide', () => {
     expect(formatCadence(172800)).toBe('2d');
+  });
+});
+
+describe('scheduleLabel', () => {
+  it('reads a period schedule as Every', () => {
+    expect(scheduleLabel({ periodSeconds: 86400 })).toBe('Every 24h');
+  });
+
+  it('reads a cron schedule with its time zone', () => {
+    expect(scheduleLabel({ cron: '0 10 * * 3', timezone: 'America/Los_Angeles' })).toBe(
+      '0 10 * * 3 (America/Los_Angeles)',
+    );
+  });
+
+  it('reads a cron schedule without a time zone as UTC', () => {
+    expect(scheduleLabel({ cron: '0 10 * * 3' })).toBe('0 10 * * 3 (UTC)');
+  });
+
+  it('has no label for a monitor without a schedule', () => {
+    expect(scheduleLabel({})).toBeUndefined();
   });
 });
 

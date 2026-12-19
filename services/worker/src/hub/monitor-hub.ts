@@ -8,6 +8,7 @@ import {
   isPublicMonitor,
   coversMonitor,
   DEFAULT_SSL_EXPIRY_THRESHOLD_DAYS,
+  deadlineAfter,
   maintenanceExpiresAt,
   parseAnnouncements,
   isJsonObject,
@@ -706,10 +707,12 @@ export class MonitorHub extends DurableObject<Env> {
         message,
         exitCode,
       );
+      // A success moves the deadline at once, so the view shows the next due time, not the one just met.
+      const deadline = kind === 'success' ? deadlineAfter(monitor, now) : stored?.deadline;
       const heartbeat: HeartbeatState = {
         ...signal,
         status: stored?.status ?? 'pending',
-        ...(stored?.deadline !== undefined && { deadline: stored.deadline }),
+        ...(deadline !== undefined && { deadline }),
         ...(stored?.misses && { misses: stored.misses }),
       };
       this.writeHeartbeat(monitor.id, JSON.stringify(heartbeat));

@@ -8,7 +8,7 @@ export type HeartbeatView = {
   lastRunSec?: number;
   lastResult?: 'success' | 'fail';
   deadlineSec?: number;
-  /** Up phase only: lastRunSec + periodSeconds. The checker deadline includes grace; this does not. */
+  /** Up phase only: worker deadline minus graceSeconds. The checker deadline includes grace; this does not. */
   nextDueSec?: number;
   startedSec?: number;
   /** Duration of the last finished run, from the run's own startedAt. */
@@ -33,7 +33,7 @@ export function mergeHeartbeatRuns(
 
 // Worker-authored phase and deadline keep server and browser rendering identical.
 export function deriveHeartbeat(
-  monitor: Pick<PublicMonitor, 'id' | 'method' | 'periodSeconds'>,
+  monitor: Pick<PublicMonitor, 'id' | 'method' | 'graceSeconds'>,
   state: StatusView,
 ): HeartbeatView | null {
   if (monitor.method !== 'HEARTBEAT') return null;
@@ -56,9 +56,9 @@ export function deriveHeartbeat(
     nowSec: state.lastUpdate,
     ...(lastRunSec !== undefined && { lastRunSec, lastResult: failed ? 'fail' : 'success' }),
     ...(status === 'up' &&
-      lastRunSec !== undefined &&
-      monitor.periodSeconds !== undefined && {
-        nextDueSec: lastRunSec + monitor.periodSeconds,
+      deadline !== undefined &&
+      monitor.graceSeconds !== undefined && {
+        nextDueSec: deadline - monitor.graceSeconds,
       }),
     ...(deadline !== undefined && { deadlineSec: deadline }),
     ...(lastDurationSec !== undefined && { lastDurationSec }),

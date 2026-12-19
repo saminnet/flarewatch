@@ -1,4 +1,10 @@
-import { formatDateTime, formatUtcShort, type DatePattern } from '@flarewatch/shared/utils';
+import type { ScheduleFields } from '@flarewatch/shared';
+import {
+  DEFAULT_TIMEZONE,
+  formatDateTime,
+  formatUtcShort,
+  type DatePattern,
+} from '@flarewatch/shared/utils';
 import { pageZone } from './page-zone';
 
 export function parseYearMonth(value: string) {
@@ -156,4 +162,15 @@ export function formatCadence(seconds: number): string {
   if (seconds % 3600 === 0) return `${seconds / 3600}h`;
   if (seconds % 60 === 0) return `${seconds / 60}m`;
   return `${seconds}s`;
+}
+
+/** The heartbeat schedule as the card header reads it, or undefined when the monitor has none. */
+export function scheduleLabel({
+  periodSeconds,
+  cron,
+  timezone,
+}: ScheduleFields): string | undefined {
+  if (cron !== undefined) return `${cron} (${timezone ?? DEFAULT_TIMEZONE})`;
+  if (periodSeconds !== undefined) return `Every ${formatCadence(periodSeconds)}`;
+  return undefined;
 }

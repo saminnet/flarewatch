@@ -16,6 +16,8 @@ export type PublicMonitor = Pick<Monitor, 'id' | 'name' | 'tooltip' | 'method'> 
   link?: string;
   isProxy?: boolean;
   periodSeconds?: number;
+  cron?: string;
+  timezone?: string;
   graceSeconds?: number;
 };
 
@@ -48,7 +50,9 @@ function toPublicMonitor(monitor: Monitor): PublicMonitor {
     ...(monitor.method !== 'HEARTBEAT' &&
       monitor.maxLatencyMs !== undefined && { maxLatencyMs: monitor.maxLatencyMs }),
     ...(monitor.method === 'HEARTBEAT' && {
-      periodSeconds: monitor.periodSeconds,
+      ...(monitor.periodSeconds !== undefined && { periodSeconds: monitor.periodSeconds }),
+      ...(monitor.cron !== undefined && { cron: monitor.cron }),
+      ...(monitor.timezone !== undefined && { timezone: monitor.timezone }),
       graceSeconds: monitor.graceSeconds,
     }),
   };
