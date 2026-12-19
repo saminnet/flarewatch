@@ -83,8 +83,8 @@ describe('deriveHeartbeat', () => {
     ).toHaveLength(90);
   });
 
-  it('derives next due from the last run, no grace', () => {
-    const monitor = { id: 'backup', method: 'HEARTBEAT', periodSeconds: PERIOD } as const;
+  it('derives next due from the worker deadline minus grace', () => {
+    const monitor = { id: 'backup', method: 'HEARTBEAT', graceSeconds: GRACE } as const;
     const state = stateWith({
       status: 'up',
       lastSuccess: RUN_AT,
@@ -94,6 +94,21 @@ describe('deriveHeartbeat', () => {
     expect(deriveHeartbeat(monitor, state)).toMatchObject({
       nextDueSec: RUN_AT + PERIOD,
       deadlineSec: RUN_AT + PERIOD + GRACE,
+    });
+  });
+
+  it('moves next due with the deadline when a success arrives ahead of schedule', () => {
+    const monitor = { id: 'backup', method: 'HEARTBEAT', graceSeconds: GRACE } as const;
+    const early = RUN_AT + PERIOD / 2;
+    const state = stateWith({
+      status: 'up',
+      lastSuccess: early,
+      deadline: early + PERIOD + GRACE,
+    });
+
+    expect(deriveHeartbeat(monitor, state)).toMatchObject({
+      nextDueSec: early + PERIOD,
+      deadlineSec: early + PERIOD + GRACE,
     });
   });
 

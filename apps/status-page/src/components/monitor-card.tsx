@@ -22,7 +22,7 @@ import type { AdminMonitor } from '@/lib/public-view';
 import { deriveHeartbeat, type HeartbeatView } from '@/lib/heartbeat';
 import { monitorState, type MonitorState } from '@/lib/monitor-state';
 import { formatColoLabel } from '@/lib/cf-colos';
-import { formatCadence, formatDuration } from '@/lib/date';
+import { formatCadence, formatDuration, scheduleLabel } from '@/lib/date';
 import { formatUptimeDisplay, generateDailyStatus } from '@/lib/uptime';
 import { LatencyChart } from '@/components/latency-chart';
 import { cn } from '@/lib/utils';
@@ -172,18 +172,18 @@ function HeartbeatBody({
   }
 
   const runCount = (heartbeat.runs ?? []).length;
+  const schedule = scheduleLabel(monitor);
 
   return (
     <>
       <div className="mb-2 flex items-baseline justify-between gap-2">
-        <h2 className="text-xs font-medium text-muted-foreground">
+        <h2 className="text-xs font-medium whitespace-nowrap text-muted-foreground">
           {runCount === 0 ? 'Runs' : `Last ${runCount} ${runCount === 1 ? 'run' : 'runs'}`}
         </h2>
-        {monitor.periodSeconds !== undefined && (
-          <span className="text-xs text-muted-foreground">
-            {monitor.graceSeconds
-              ? `Every ${formatCadence(monitor.periodSeconds)}, ${formatCadence(monitor.graceSeconds)} grace`
-              : `Every ${formatCadence(monitor.periodSeconds)}`}
+        {schedule !== undefined && (
+          <span className="text-end text-xs text-muted-foreground wrap-anywhere">
+            {schedule}
+            {monitor.graceSeconds ? `, ${formatCadence(monitor.graceSeconds)} grace` : ''}
           </span>
         )}
       </div>

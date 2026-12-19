@@ -5,6 +5,7 @@ import {
   type AccessConfig,
   type Announcement,
   type EmailAlert,
+  type HeartbeatMonitor,
   type HeartbeatSignal,
   type HeartbeatState,
   type LatencySample,
@@ -16,6 +17,7 @@ import {
   type HubView,
   type Webhook,
 } from './types';
+import { scheduleIssue, type ScheduleFields } from './schedule';
 import { asTypeGuard, type SchemaOutput } from './guards';
 import { isValidMaintenance, knownZone } from './maintenance';
 import { isValidAnnouncement, isVisitorAnnouncement } from './announcement';
@@ -358,7 +360,7 @@ export function networkMonitorIssue(target: SchemaOutput<PullMonitor>): string |
   return field ? `${field} is not supported by ${target.method}` : null;
 }
 
-const heartbeatMonitorSchema = z.strictObject(
+const heartbeatMonitorObject = z.strictObject(
   {
     ...monitorCommon,
     id: z
@@ -368,7 +370,9 @@ const heartbeatMonitorSchema = z.strictObject(
         notProto,
       ),
     method: z.literal('HEARTBEAT'),
-    periodSeconds: intInRange('periodSeconds', 60, MAX_HEARTBEAT_PERIOD_SECONDS),
+    periodSeconds: z.optional(intInRange('periodSeconds', 60, MAX_HEARTBEAT_PERIOD_SECONDS)),
+    cron: optionalString('cron'),
+    timezone: optionalString('timezone'),
     graceSeconds: intInRange('graceSeconds', 0, MAX_HEARTBEAT_GRACE_SECONDS),
     target: z.optional(z.never({ error: 'HEARTBEAT must not define target' })),
     checkProxy: z.optional(z.never({ error: 'HEARTBEAT must not define checkProxy' })),
@@ -377,6 +381,11 @@ const heartbeatMonitorSchema = z.strictObject(
   },
   unknownFieldError,
 );
+
+const heartbeatMonitorSchema = heartbeatMonitorObject.check((ctx) => {
+  const message = scheduleIssue(ctx.value);
+  if (message) ctx.issues.push({ code: 'custom', message, input: ctx.value });
+});
 
 function methodIssue(method: unknown): string {
   const upper = typeof method === 'string' ? method.toUpperCase() : undefined;
@@ -542,7 +551,11 @@ const notificationSchema: z.ZodMiniType<SchemaOutput<NotificationConfig>> = z.ob
   skipErrorChangeNotification: z.optional(z.boolean()),
 });
 
-const runtimeConfigSchema: z.ZodMiniType<SchemaOutput<RuntimeConfig>> = z
+// The schedule check enforces the exclusive fields after Zod parses them as optional.
+type HeartbeatInput = Omit<HeartbeatMonitor, keyof ScheduleFields> & ScheduleFields;
+type ConfigInput = Omit<RuntimeConfig, 'monitors'> & { monitors: (PullMonitor | HeartbeatInput)[] };
+
+const runtimeConfigSchema: z.ZodMiniType<SchemaOutput<ConfigInput>> = z
   .object({
     monitors: monitorListSchema,
     hubLocation: z.optional(z.enum(HUB_LOCATIONS)),
@@ -638,6 +651,7 @@ const heartbeatRunSchema = z.object({
 });
 
 const heartbeatSignalShape = {
+  lastMissDue: z.exactOptional(z.number()),
   lastSuccess: z.exactOptional(z.number()),
   lastFail: z.exactOptional(z.number()),
   lastStart: z.exactOptional(z.number()),

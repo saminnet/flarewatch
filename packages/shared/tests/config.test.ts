@@ -36,6 +36,7 @@ function createConfigWithMonitor(monitor: MonitorOverrides) {
 }
 
 const isValid = (value: unknown) => configIssues(value).length === 0;
+const SPACES = 'cron fields must be separated by single spaces';
 
 describe('config validation', () => {
   it.each(['UTC', 'Europe/Stockholm', 'Australia/Darwin', 'America/Los_Angeles'])(
@@ -497,6 +498,75 @@ describe('config validation', () => {
     };
 
     expect(configIssues({ monitors: [monitor] }).join('\n')).toContain(rule);
+  });
+
+  it('accepts a HEARTBEAT monitor on a cron schedule', () => {
+    const monitor = {
+      id: 'backup',
+      name: 'Backup',
+      method: 'HEARTBEAT',
+      cron: '0 10 * * 3',
+      timezone: 'America/Los_Angeles',
+      graceSeconds: 86_400,
+    };
+
+    expect(configIssues({ monitors: [monitor] })).toEqual([]);
+  });
+
+  it('accepts a cron HEARTBEAT monitor without a timezone', () => {
+    const monitor = {
+      id: 'backup',
+      name: 'Backup',
+      method: 'HEARTBEAT',
+      cron: '0 10 * * 3',
+      graceSeconds: 0,
+    };
+
+    expect(configIssues({ monitors: [monitor] })).toEqual([]);
+  });
+
+  it.each([
+    [{ cron: '0 10 * * 3' }, 'HEARTBEAT needs exactly one of periodSeconds or cron'],
+    [{ periodSeconds: undefined }, 'HEARTBEAT needs exactly one of periodSeconds or cron'],
+    [{ periodSeconds: undefined, cron: '0 0 10 * * 3' }, 'cron must have 5 fields'],
+    [{ periodSeconds: undefined, cron: '0 0 30 2 *' }, 'cron never fires'],
+    [{ periodSeconds: undefined, cron: '61 * * * *' }, 'cron is not a valid expression'],
+    [
+      { periodSeconds: undefined, cron: '0 10 * * 3', timezone: 'Mars/Base' },
+      'timezone is not a valid IANA zone',
+    ],
+    [
+      { periodSeconds: undefined, cron: '0 10 * * 3', timezone: '-05:00' },
+      'timezone is not a valid IANA zone',
+    ],
+    [
+      { periodSeconds: undefined, cron: '0 10 * * 3', timezone: '+02' },
+      'timezone is not a valid IANA zone',
+    ],
+    [{ timezone: 'UTC' }, 'timezone needs cron'],
+    [{ periodSeconds: undefined, cron: '0 10 * *' }, 'cron must have 5 fields'],
+    [{ periodSeconds: undefined, cron: '' }, 'cron must have 5 fields'],
+    [{ periodSeconds: undefined, cron: '@daily' }, 'cron must have 5 fields'],
+    [
+      { periodSeconds: undefined, cron: '0 10 * * 3', timezone: '' },
+      'timezone is not a valid IANA zone',
+    ],
+    [{ periodSeconds: undefined, cron: ' 0 10 * * 3' }, SPACES],
+    [{ periodSeconds: undefined, cron: '0 10 * * 3 ' }, SPACES],
+    [{ periodSeconds: undefined, cron: '0  10 * * 3' }, SPACES],
+    [{ periodSeconds: undefined, cron: '0\t10 * * 3' }, SPACES],
+    [{ periodSeconds: undefined, cron: '0 10 * *\n3' }, SPACES],
+  ])('rejects the HEARTBEAT schedule %j', (overrides, message) => {
+    const monitor = {
+      id: 'backup',
+      name: 'Backup',
+      method: 'HEARTBEAT',
+      periodSeconds: 60,
+      graceSeconds: 0,
+      ...overrides,
+    };
+
+    expect(configIssues({ monitors: [monitor] })).toEqual([`monitor "backup": ${message}`]);
   });
 
   it('accepts every HEARTBEAT field', () => {

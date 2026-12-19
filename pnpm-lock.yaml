@@ -207,6 +207,9 @@ catalogs:
     '@types/node':
       specifier: 26.6.7
       version: 26.6.7
+    croner:
+      specifier: 11.1.0
+      version: 11.1.0
     date-fns:
       specifier: 4.4.0
       version: 4.4.0
@@ -397,6 +400,9 @@ importers:
 
   packages/shared:
     dependencies:
+      croner:
+        specifier: 'catalog:'
+        version: 11.1.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3275,6 +3281,10 @@ packages:
   cookie@1.1.1:
     resolution: {integrity: sha512-ei8Aos7ja0weRpFzJnEA9UHJ/7XQmqglbRwnf2ATjcB9Wq874VKH9kfjjirM6UhU2/E5fFYadylyhFldcqSidQ==}
     engines: {node: '>=18'}
+
+  croner@11.1.0:
+    resolution: {integrity: sha512-M22AqGQpnUb35pzV2lu0VNH4M0DzUrcqzkI71K8u6OtbVmkIWH4Jkb+2jwqi1kAooaNezm5AbErJizspj6k4qw==}
+    engines: {node: '>=18.0'}
 
   cross-spawn@7.1.2:
     resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
@@ -7164,6 +7174,8 @@ snapshots:
   cookie-es@3.1.1: {}
 
   cookie@1.1.1: {}
+
+  croner@11.1.0: {}
 
   cross-spawn@7.1.2:
     dependencies:

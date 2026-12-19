@@ -165,6 +165,35 @@ ExecStopPost=/usr/bin/curl -fsS "https://status.example.com/ping/nightly-backup/
 
 Pings are limited to 30 a minute per monitor, which stops a looping script. Jobs that run every minute are fine. Cloudflare counts pings in each of its locations, and only roughly, so a burst can get a few more through.
 
+### Cron schedules
+
+Set `cron` instead of `periodSeconds` when a job runs on a calendar schedule rather than a fixed interval. Choose one or the other, not both.
+
+```ts
+{
+  id: 'weekly-report',
+  name: 'Weekly report',
+  method: 'HEARTBEAT',
+  cron: '0 3 * * 0', // Sundays at 03:00
+  timezone: 'America/New_York', // optional IANA time zone; defaults to UTC
+  graceSeconds: 3600, // allow an hour for the job to start and finish
+}
+```
+
+`cron` is a five-field expression (minute, hour, day of month, month, day of week), separated by single spaces with none at either end, in [croner's syntax](https://croner.56k.guru/usage/pattern/). Beyond plain cron it accepts `L` for the last day of the month (`0 9 L * *`), `5#2` for the second Friday (`0 9 * * 5#2`), `5L` for the last Friday (`0 9 * * 5L`), `?` as a wildcard (`0 9 ? * 1`), and month and day names (`0 9 * JAN MON`).
+
+Use an IANA name such as `America/New_York` for `timezone`. It defaults to `UTC`. Numeric offsets such as `-05:00` are not valid. Only cron schedules accept a time zone.
+
+After each success, FlareWatch expects the next success at the first matching time. **Include the job's runtime in `graceSeconds`.** The report above is due on Sunday at 03:00 local time. If it starts on time, it must finish by 04:00. With zero grace, a ping even one second past the due time is late.
+
+A `/start` ping gives the job at least the full grace period to finish. If the report starts at 03:15, its deadline moves to 04:15. An early start never shortens the deadline. The status page shows the schedule, time zone and grace. Each missed run appears once, even if you change the grace period during an outage.
+
+When both day of month and day of week are restricted, either one matches (classic cron behavior), so `0 10 1 * 1` runs on the 1st of the month and on every Monday.
+
+Times follow the wall clock in `timezone`. When clocks go forward, a job set for a skipped time is due at the first time after the jump; when clocks go back, it is due once. An expression with a wildcard, step, range or list in the minute or hour is due at every matching time that exists.
+
+An invalid `cron` or `timezone` fails the config, with a message saying why.
+
 ## Other regions and private networks
 
 By default the Worker runs each check itself. `checkProxy` runs it somewhere else:

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 import type { Announcement, Maintenance, RuntimeConfig, StatusView } from '@flarewatch/shared';
+import { createCronHeartbeat } from '@flarewatch/shared/testing/monitors';
 import {
   operatorSnapshot,
   publicMaintenances,
@@ -204,6 +205,52 @@ describe('publicView', () => {
 
   it('keeps null state', () => {
     expect(publicView(config, null).state).toBeNull();
+  });
+
+  it('carries cron and timezone for cron heartbeats', () => {
+    const view = publicView(
+      {
+        monitors: [
+          createCronHeartbeat({
+            id: 'weekly',
+            name: 'Weekly backup',
+            cron: '0 10 * * 3',
+            timezone: 'America/Los_Angeles',
+            graceSeconds: 3600,
+          }),
+          {
+            id: 'utc-job',
+            name: 'UTC job',
+            method: 'HEARTBEAT',
+            cron: '0 0 * * *',
+            graceSeconds: 600,
+          },
+        ],
+      },
+      null,
+    );
+
+    expect(view.monitors).toEqual([
+      {
+        id: 'weekly',
+        name: 'Weekly backup',
+        method: 'HEARTBEAT',
+        isProxy: false,
+        cron: '0 10 * * 3',
+        timezone: 'America/Los_Angeles',
+        graceSeconds: 3600,
+      },
+      {
+        id: 'utc-job',
+        name: 'UTC job',
+        method: 'HEARTBEAT',
+        isProxy: false,
+        cron: '0 0 * * *',
+        graceSeconds: 600,
+      },
+    ]);
+    expect(view.monitors[0]).not.toHaveProperty('periodSeconds');
+    expect(view.monitors[1]).not.toHaveProperty('timezone');
   });
 });
 

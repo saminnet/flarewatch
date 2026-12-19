@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vite-plus/test';
 import type { CheckResult, HeartbeatMonitor, MonitorTarget } from '@flarewatch/shared';
+import { createCronHeartbeat } from '@flarewatch/shared/testing/monitors';
 import type { AlertPolicy } from '../../src/hub/alerts';
 import type { CheckRecord } from '../../src/hub/monitor-hub';
 import { check, down, up } from '../helpers/check-records';
@@ -429,6 +430,87 @@ describe('MonitorHub heartbeat state', () => {
     expect(update).toMatchObject({ changeType: 'up', incidentStartTime: T0 + 1 });
     expect(hub.view().monitors.backup?.status).toBe('up');
     expect(hub.view().monitors.backup?.heartbeat).not.toHaveProperty('message');
+  });
+
+  it('counts each cron occurrence once when grace changes during an outage', () => {
+    const { hub, db } = createHub();
+    const hourly = createCronHeartbeat({ cron: '0 * * * *', graceSeconds: 60 });
+    hub.ping(hourly, 'success', T0 - 3600);
+    hub.record(T0 + 61, [{ monitor: hourly }]);
+    expect(hub.view().monitors.backup?.heartbeat?.misses).toEqual([T0 + 60]);
+
+    const reopened = createHub(db).hub;
+    const longer = { ...hourly, graceSeconds: 5400 };
+    reopened.record(T0 + 5401, [{ monitor: longer }]);
+    expect(reopened.view().monitors.backup?.heartbeat?.misses).toEqual([T0 + 60]);
+    reopened.record(T0 + 9001, [{ monitor: longer }]);
+    expect(reopened.view().monitors.backup?.heartbeat?.misses).toEqual([T0 + 60, T0 + 9000]);
+
+    reopened.record(T0 + 9061, [{ monitor: hourly }]);
+    expect(reopened.view().monitors.backup?.heartbeat?.misses).toEqual([
+      T0 + 60,
+      T0 + 7260,
+      T0 + 9000,
+    ]);
+  });
+
+  it('judges a cron completion against the extended start deadline and updates the live signal', () => {
+    const { hub } = createHub();
+    const daily = createCronHeartbeat({ cron: '0 12 * * *' });
+    hub.ping(daily, 'success', T0 - DAY);
+    hub.ping(daily, 'start', T0 + 1800);
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({
+      status: 'running',
+      deadline: T0 + 5400,
+    });
+    hub.ping(daily, 'success', T0 + 4500);
+    const live = hub.view().monitors.backup?.heartbeat;
+    expect(live).toMatchObject({ status: 'up', deadline: T0 + DAY + 3600 });
+    expect(live?.runs?.[1]).toEqual({ at: T0 + 4500, startedAt: T0 + 1800, outcome: 'ok' });
+  });
+
+  it('moves a period job deadline to the next one when a success arrives, before any check run', () => {
+    const { hub } = createHub();
+    hub.ping(job, 'success', T0 - 4200);
+    hub.record(T0 + 60, [{ monitor: job }]);
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({ status: 'down', deadline: T0 });
+
+    hub.ping(job, 'success', T0 + 100);
+
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({
+      status: 'up',
+      deadline: T0 + 100 + 3600 + 600,
+    });
+  });
+
+  it('moves a cron job deadline to the next due time plus grace when a success arrives', () => {
+    const { hub } = createHub();
+    const cronJob = createCronHeartbeat();
+    const at = (iso: string) => Date.parse(iso) / 1000;
+    hub.ping(cronJob, 'success', at('2026-12-02T10:05:00Z'));
+    hub.record(at('2026-12-09T11:00:01Z'), [{ monitor: cronJob }]);
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({
+      status: 'down',
+      deadline: at('2026-12-09T11:00:00Z'),
+    });
+
+    hub.ping(cronJob, 'success', at('2026-12-09T11:30:00Z'));
+
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({
+      status: 'up',
+      deadline: at('2026-12-16T11:00:00Z'),
+    });
+  });
+
+  it('keeps the stored deadline for a start or failure ping', () => {
+    const { hub } = createHub();
+    hub.ping(job, 'success', T0 - 4200);
+    hub.record(T0 + 60, [{ monitor: job }]);
+
+    hub.ping(job, 'start', T0 + 70);
+    hub.ping(job, 'fail', T0 + 80);
+
+    expect(hub.view().monitors.backup?.heartbeat).toMatchObject({ deadline: T0 });
   });
 
   it('forgets the job once its id becomes a checked monitor', () => {

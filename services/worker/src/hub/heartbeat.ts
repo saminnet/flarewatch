@@ -9,6 +9,7 @@ import {
   type HeartbeatSignal,
   type HeartbeatState,
 } from '@flarewatch/shared';
+import { deadlineAfter, dueTimesAfter, nextDueAfter } from '@flarewatch/shared/schedule';
 
 export type PingKind = 'success' | 'start' | 'fail';
 
@@ -33,24 +34,18 @@ export function evaluateHeartbeat(
     return { heartbeat: withStatus(signal, 'pending') };
   }
 
+  const dueDeadline = lastSuccess === undefined ? undefined : deadlineAfter(monitor, lastSuccess);
   if (lastFail !== undefined) {
     return {
       result: failure('Job reported failure'),
-      heartbeat: withStatus(
-        signal,
-        'down',
-        lastSuccess !== undefined
-          ? lastSuccess + monitor.periodSeconds + monitor.graceSeconds
-          : undefined,
-      ),
+      heartbeat: withStatus(signal, 'down', dueDeadline),
     };
   }
 
-  const deadline =
-    Math.max(
-      lastSuccess === undefined ? Number.NEGATIVE_INFINITY : lastSuccess + monitor.periodSeconds,
-      lastStart ?? Number.NEGATIVE_INFINITY,
-    ) + monitor.graceSeconds;
+  const deadline = Math.max(
+    dueDeadline ?? Number.NEGATIVE_INFINITY,
+    lastStart === undefined ? Number.NEGATIVE_INFINITY : lastStart + monitor.graceSeconds,
+  );
   const overdue = (): Evaluation => ({
     result: failure(
       `No heartbeat since ${formatUtcShort((lastSuccess ?? lastStart)!)} (expected by ${formatUtcShort(deadline)})`,
@@ -70,10 +65,6 @@ export function evaluateHeartbeat(
   return overdue();
 }
 
-/**
- * While a job stays overdue, one miss is appended per elapsed period, so a
- * long outage shows every skipped run.
- */
 export function withMisses(
   monitor: HeartbeatMonitor,
   heartbeat: HeartbeatState,
@@ -87,19 +78,22 @@ export function withMisses(
     return next;
   }
 
-  const period = monitor.periodSeconds;
+  const grace = monitor.graceSeconds;
   const lastMiss = previousMisses?.[previousMisses.length - 1];
-  const firstMiss = Math.max(next.deadline, lastMiss === undefined ? -Infinity : lastMiss + period);
-  const count = Math.floor((now - firstMiss) / period) + 1;
-  if (count <= 0) return next;
-  const skipped = Math.max(0, count - HEARTBEAT_RUN_HISTORY);
-  const appended = Array.from(
-    { length: count - skipped },
-    (_, i) => firstMiss + (skipped + i) * period,
-  );
+  let firstDue = next.deadline - grace;
+  if (lastMiss !== undefined) {
+    const previousDue = next.lastMissDue ?? lastMiss - grace;
+    firstDue = Math.max(firstDue, nextDueAfter(monitor, previousDue));
+  }
+  if (firstDue > now - grace) return next;
+  const later = dueTimesAfter(monitor, firstDue, now - grace, HEARTBEAT_RUN_HISTORY);
+  const misses = [...(previousMisses ?? []), firstDue + grace, ...later.map((due) => due + grace)];
+  // With shorter grace, a later occurrence can have an earlier deadline.
+  if (lastMiss !== undefined && firstDue + grace < lastMiss) misses.sort((a, b) => a - b);
   return {
     ...next,
-    misses: [...(previousMisses ?? []), ...appended].slice(-HEARTBEAT_RUN_HISTORY),
+    lastMissDue: later[later.length - 1] ?? firstDue,
+    misses: misses.slice(-HEARTBEAT_RUN_HISTORY),
   };
 }
 
@@ -136,6 +130,7 @@ export function applyPing(
       deadline !== undefined && now > deadline ? makeRun('late', now - deadline) : makeRun('ok');
     next.runs = appendRun(signal.runs, run);
     next.lastSuccess = now;
+    delete next.lastMissDue;
     delete next.lastFail;
     delete next.lastStart;
     delete next.message;

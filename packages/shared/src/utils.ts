@@ -9,6 +9,7 @@ import type {
 
 export const DEFAULT_HTTP_TIMEOUT = 10000;
 export const DEFAULT_SSL_EXPIRY_THRESHOLD_DAYS = 30;
+export const DEFAULT_TIMEZONE = 'UTC';
 
 /**
  * Narrow a `JSON.parse` result to an object so its properties can be read directly. Only sound for

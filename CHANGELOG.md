@@ -2,6 +2,12 @@
 
 All notable changes to FlareWatch will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- Heartbeat monitors now accept a [cron schedule](docs/monitors.md#cron-schedules) and an optional time zone instead of a fixed interval. Existing `periodSeconds` schedules work as before. ([#140](https://github.com/saminnet/flarewatch/pull/140))
+
 ## 3.8.0 - 2026-12-19
 
 ### Added
