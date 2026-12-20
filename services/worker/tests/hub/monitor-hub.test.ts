@@ -1,11 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vite-plus/test';
+import { handleHubRequest } from '../../src/hub/routes';
 import type { CheckResult, HeartbeatMonitor, MonitorTarget } from '@flarewatch/shared';
 import { createCronHeartbeat } from '@flarewatch/shared/testing/monitors';
 import type { AlertPolicy } from '../../src/hub/alerts';
 import type { CheckRecord } from '../../src/hub/monitor-hub';
 import { check, down, up } from '../helpers/check-records';
-import { createHub } from '../helpers/hub';
+import { createHub, hubNamespace } from '../helpers/hub';
 import { RELEASE_STEP, rewindStatements } from '../helpers/schema-rewind';
 
 const T0 = Date.parse('2025-01-15T12:00:00Z') / 1000;
@@ -565,29 +566,98 @@ describe('MonitorHub maintenance windows', () => {
     updatedAt: 0,
   });
 
+  function maintenanceRequests() {
+    const { db, hub } = createHub();
+    let target = hub;
+    return {
+      restart: () => {
+        target = createHub(db).hub;
+      },
+      send: (method: string, version?: number, record?: ReturnType<typeof window>) =>
+        handleHubRequest(
+          new Request(`https://internal/maintenances${method === 'GET' ? '' : '/w'}`, {
+            method,
+            headers:
+              version === undefined ? {} : { 'X-FlareWatch-Maintenance-Version': String(version) },
+            body: record ? JSON.stringify(record) : null,
+          }),
+          { MONITOR_HUB: hubNamespace(target) },
+        ),
+    };
+  }
+
+  it.each(['edit', 'delete'] as const)(
+    'rejects a late save after another operator can %s',
+    async (other) => {
+      const { send, restart } = maintenanceRequests();
+      const original = window('w', T0, T0 + 60);
+      expect((await send('PUT', undefined, original))?.status).toBe(204);
+      expect(await (await send('GET'))?.json()).toEqual([original]);
+      const newer = { ...original, body: 'Newer edit' };
+      expect(
+        (other === 'edit'
+          ? await send('PUT', original.updatedAt, newer)
+          : await send('DELETE', original.updatedAt)
+        )?.status,
+      ).toBe(204);
+      restart();
+
+      const stale = await send('PUT', original.updatedAt, { ...original, body: 'Late edit' });
+      expect(await (await send('GET'))?.json()).toEqual(
+        other === 'edit' ? [{ ...newer, updatedAt: 1 }] : [],
+      );
+      expect(stale?.status).toBe(other === 'edit' ? 409 : 404);
+    },
+  );
+
+  it('rejects a stale delete after a same-clock edit and accepts a fresh retry', async () => {
+    const { send } = maintenanceRequests();
+    const original = window('w', T0);
+    expect((await send('PUT', undefined, original))?.status).toBe(204);
+    expect((await send('PUT', 0, { ...original, body: 'Edited' }))?.status).toBe(204);
+    const stale = await send('DELETE', 0);
+    expect(await (await send('GET'))?.json()).toEqual([
+      { ...original, body: 'Edited', updatedAt: 1 },
+    ]);
+    expect(stale?.status).toBe(409);
+    expect((await send('DELETE', 1))?.status).toBe(204);
+    expect((await send('DELETE', 1))?.status).toBe(404);
+  });
+
+  it('does not let a create overwrite an existing id or an edit create a missing id', async () => {
+    const { send } = maintenanceRequests();
+    const original = window('w', T0);
+    const missing = await send('PUT', 0, original);
+    expect(await (await send('GET'))?.json()).toEqual([]);
+    expect(missing?.status).toBe(404);
+    expect((await send('PUT', undefined, original))?.status).toBe(204);
+    expect((await send('PUT', undefined, { ...original, body: 'Duplicate' }))?.status).toBe(409);
+    expect(await (await send('GET'))?.json()).toEqual([original]);
+  });
+
   it('keeps windows by id, oldest start first, and deletes them', () => {
     const { hub } = createHub();
     hub.putMaintenance(window('a-late', T0 + 600));
     hub.putMaintenance(window('b-early', T0));
-    hub.putMaintenance({ ...window('b-early', T0), body: 'edited' });
+    expect(hub.editMaintenance({ ...window('b-early', T0), body: 'edited' }, 0)).toBe(204);
 
     expect(hub.view().maintenances.map(({ id, body }) => [id, body])).toEqual([
       ['b-early', 'edited'],
       ['a-late', 'a-late'],
     ]);
-    expect(hub.deleteMaintenance('a-late')).toBe(true);
-    expect(hub.deleteMaintenance('a-late')).toBe(false);
+    expect(hub.deleteMaintenance('a-late')).toBe(204);
+    expect(hub.deleteMaintenance('a-late')).toBe(404);
     expect(hub.view().maintenances.map(({ id }) => id)).toEqual(['b-early']);
   });
 
   it('refuses a new window past 100 and still updates an existing one', () => {
     const { hub } = createHub();
     for (let index = 1; index <= 100; index++) {
-      expect(hub.putMaintenance(window(`w${index}`, T0))).toBe(true);
+      expect(hub.putMaintenance(window(`w${index}`, T0))).toBe(204);
     }
 
-    expect(hub.putMaintenance(window('w101', T0))).toBe(false);
-    expect(hub.putMaintenance({ ...window('w50', T0), body: 'edited' })).toBe(true);
+    expect(hub.putMaintenance(window('w101', T0))).toBe(400);
+    expect(hub.editMaintenance({ ...window('w50', T0), body: 'edited' }, 0)).toBe(204);
 
     const stored = hub.view().maintenances;
     expect(stored).toHaveLength(100);

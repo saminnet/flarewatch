@@ -129,6 +129,92 @@ describe('heartbeat scheduled checks', () => {
     delete workerConfigMock.callbacks;
   });
 
+  it('drops the old expiry warning when a scheduled check becomes a heartbeat', async () => {
+    const job = createHeartbeatJob();
+    const env = jobEnv(job);
+    await scheduledRun(env, {
+      staticConfig: {
+        monitors: [
+          {
+            id: heartbeat.id,
+            name: heartbeat.name,
+            method: 'GET',
+            target: 'https://backup.example.com',
+          },
+        ],
+      },
+      checkMonitor: async () => ({
+        location: 'HEL',
+        result: {
+          ok: true,
+          latency: 10,
+          warning: { text: 'Certificate expires soon', expiryDate: NOW + 86400 },
+        },
+      }),
+    });
+    expect(job.monitor()?.warning).toBe('Certificate expires soon');
+
+    setNow(NOW + 60);
+    expect(await runWithWebhookCapture(env)).toEqual(new Map());
+    expect(job.monitor()?.status).toBe('pending');
+    expect(job.monitor()?.warning).toBeUndefined();
+  });
+
+  it.each([0, 1])(
+    'recovers once when the next job starts %i seconds after success',
+    async (gap) => {
+      const job = createHeartbeatJob();
+      await sendPing(job, '/fail', { method: 'POST' });
+      expect(await runScheduled(job)).toEqual(['backup down']);
+
+      setNow(NOW + 60);
+      await sendPing(job, '');
+      setNow(NOW + 60 + gap);
+      await sendPing(job, '/start');
+      expect(await runScheduled(job)).toEqual(['backup up']);
+      expect(job.monitor()?.status).toBe('running');
+      setNow(NOW + 62);
+      expect(await runScheduled(job)).toEqual([]);
+    },
+  );
+
+  it.each([-10, 2])(
+    'keeps failure time at offset %i across a retry during a probe',
+    async (offset) => {
+      const job = createHeartbeatJob();
+      const times: number[] = [];
+      workerConfigMock.callbacks = {
+        onStatusChange: async (_env, _monitor, _up, start, at) => {
+          times.push(start, at);
+        },
+      };
+      workerConfigMock.monitors.push({
+        id: 'api',
+        name: 'API',
+        method: 'DNS',
+        target: 'api.example.com',
+      });
+      const fail = async () => {
+        setNow(NOW + offset);
+        await sendPing(job, '/fail', { method: 'POST' });
+      };
+      if (offset < 0) await fail();
+      setNow(NOW);
+      const delivered = await scheduledRun(jobEnv(job), {
+        checkMonitor: async () => {
+          if (offset > 0) await fail();
+          setNow(NOW + 10);
+          await sendPing(job, '/start');
+          return { location: 'HEL', result: { ok: true, latency: 10 } };
+        },
+      });
+      const expected = offset < 0 ? NOW : NOW + 2;
+      expect(delivered).toMatchObject([{ label: 'down', startedAt: expected, at: expected }]);
+      expect(times).toEqual([expected, expected]);
+      expect(job.monitor()?.incidents[0]?.start).toEqual([expected]);
+    },
+  );
+
   it('opens once after the deadline and closes once after recovery', async () => {
     const job = createHeartbeatJob();
     job.ping('success', NOW);

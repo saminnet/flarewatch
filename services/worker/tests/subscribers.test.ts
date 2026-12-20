@@ -1,8 +1,12 @@
-import { cloudflareSender } from '../src/notifications/subscriber-sender';
+import {
+  cloudflareSender,
+  type SubscriberEmailBinding,
+} from '../src/notifications/subscriber-sender';
 import { subscriberMail } from '../src/notifications/subscriber-mail';
 import * as z from 'zod/mini';
-import { describe, expect, it, vi } from 'vite-plus/test';
-import { createHub } from './helpers/hub';
+import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
+import { handleSubscriberRequest } from '../src/subscriber-routes';
+import { createHub, hubNamespace } from './helpers/hub';
 import { check, down, up } from './helpers/check-records';
 
 const T = 1_736_942_400;
@@ -63,6 +67,30 @@ const mailEnv = {
 };
 const settings = { from: 'status@example.com', dailySendCap: 200 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((accept) => {
+    resolve = accept;
+  });
+  return { promise, resolve };
+}
+
+function subscriberAlarmFixture(send: SubscriberEmailBinding['send']) {
+  const env = { ...mailEnv, SUBSCRIBER_EMAIL: { send } };
+  const { ctx, storage, db, hub } = createHub(undefined, env);
+  const tasks: Promise<unknown>[] = [];
+  ctx.waitUntil = (task) => {
+    tasks.push(task.catch((error: unknown) => error));
+  };
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const page = { subscribers: { ...settings, provider: 'cloudflare' as const, dailySendCap: 4 } };
+  const settle = () => Promise.all(tasks.splice(0));
+  return { hub, db, env, storage, page, settle };
+}
+
 function confirmed(db: ReturnType<typeof createHub>['db'], count: number) {
   for (let id = 1; id <= count; id++) {
     db.prepare(
@@ -95,6 +123,404 @@ function captureMail(afterSend?: (index: number) => void) {
   vi.stubGlobal('fetch', network);
   return { sent, network };
 }
+
+describe('subscriber outbox action sequences', () => {
+  async function droppedConfirmation(code: string, failures: number) {
+    const mail: string[] = [];
+    const { hub, db, env, page, settle } = subscriberAlarmFixture(async ({ text }) => {
+      mail.push(text);
+      if (mail.length <= failures) throw Object.assign(new Error('refused'), { code });
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.setSystemTime(T * 1000);
+    page.subscribers.dailySendCap = 8;
+    const config = { ...page, subscribers: { ...page.subscribers, maxSubscribers: 1 } };
+    hub.record(T, [check('api', up())], policy, true, page);
+    const post = (path: string, body: string | null = null) =>
+      handleSubscriberRequest(
+        new Request('https://internal/subscribers' + path, { method: 'POST', body }),
+        { ...env, MONITOR_HUB: hubNamespace(hub) },
+        config,
+      );
+    const signup = () => post('', JSON.stringify({ email: 'retry@example.com' }));
+    expect((await signup()).status).toBe(200);
+    await settle();
+    for (const delay of [0, 30, 90].slice(0, failures)) {
+      vi.setSystemTime((T + delay) * 1000);
+      await hub.alarm();
+    }
+    expect(mail).toHaveLength(failures);
+    const confirm = (text: string) => {
+      const link = text.split(/\s+/).find((word) => word.includes('/subscribe/confirm?'));
+      return post('/confirm' + new URL(link!).search);
+    };
+    return { hub, db, signup, confirm, mail, settle };
+  }
+
+  it.each([
+    ['E_SENDER_NOT_VERIFIED', 1, 86399, 200],
+    ['E_FIXTURE_UNKNOWN', 3, 86399, 200],
+    ['E_FIXTURE_UNKNOWN', 3, 86400, 400],
+  ] as const)(
+    'checks the original link after %s at %i attempts and %i seconds',
+    async (code, failures, age, status) => {
+      const { hub, db, confirm, mail } = await droppedConfirmation(code, failures);
+      vi.setSystemTime((T + age) * 1000);
+      expect((await confirm(mail[0]!)).status).toBe(status);
+      expect(hub.subscriberCount()).toBe(status === 200 ? 1 : 0);
+      expect(db.prepare('SELECT subscriber_id FROM dropped_confirmations').all()).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['E_SENDER_NOT_VERIFIED', 1],
+    ['E_SENDER_DOMAIN_NOT_AVAILABLE', 1],
+    ['E_FIXTURE_UNKNOWN', 3],
+  ] as const)('accepts only the retry email link after %s', async (code, failures) => {
+    const { hub, signup, confirm, mail, settle } = await droppedConfirmation(code, failures);
+    expect((await signup()).status).toBe(200);
+    expect(hub.subscribe('retry@example.com', T + 90)).toBe(false);
+    await settle();
+    await hub.alarm();
+    expect(mail).toHaveLength(failures + 1);
+    expect((await confirm(mail[0]!)).status).toBe(400);
+    expect((await confirm(mail[failures]!)).status).toBe(200);
+    expect(hub.subscriberCount()).toBe(1);
+  });
+
+  it.each(['pending', 'confirmed', 'replaced'])(
+    'handles a dropped confirmation when the original signup is %s',
+    async (signup) => {
+      const email = 'retry@example.com';
+      let attempts = 0;
+      const { hub, db, page, settle } = subscriberAlarmFixture(async () => {
+        attempts++;
+        if (attempts === 3) {
+          if (signup === 'confirmed') hub.confirmSubscriber(email, '1', T + 90);
+          if (signup === 'replaced') {
+            hub.unsubscribe(email);
+            hub.subscribe(email, T + 90);
+          }
+        }
+        if (attempts <= 3) throw new Error('recipient refused');
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      page.subscribers.dailySendCap = 8;
+      hub.record(T, [check('api', up())], policy, true, page);
+      hub.subscribe(email, T);
+      await settle();
+      for (const delay of [0, 30, 90]) {
+        vi.setSystemTime((T + delay) * 1000);
+        await hub.alarm();
+      }
+      expect(hub.subscribe(email, T + 90)).toBe(signup === 'pending');
+      if (signup === 'confirmed') {
+        expect(hub.subscriberCount()).toBe(1);
+        expect(attempts).toBe(3);
+      } else {
+        await settle();
+        await hub.alarm();
+        expect(attempts).toBe(4);
+        expect(hub.confirmSubscriber(email, '1', T + 91)).toBe(false);
+        expect(hub.confirmSubscriber(email, '2', T + 91)).toBe(true);
+      }
+      expect(outbox(db)).toEqual([]);
+    },
+  );
+
+  it('refuses the first address repeatedly but delivers to the second recipient and the next row', async () => {
+    const attempted: string[] = [];
+    const { hub, db, env, page, settle } = subscriberAlarmFixture(async ({ to }) => {
+      attempted.push(to[0]!);
+      if (to[0] === 'person1@example.com')
+        throw Object.assign(new Error(`refused ${to[0]}`), { code: 'E_FIXTURE_UNKNOWN' });
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    confirmed(db, 2);
+    hub.subscribe('pending@example.com', T);
+    hub.record(T, [check('api', down())], policy, true, page);
+    await settle();
+    for (const delay of [0, 30, 90, 150]) {
+      vi.setSystemTime((T + delay) * 1000);
+      await createHub(db, env).hub.alarm();
+    }
+    expect(attempted).toEqual([
+      'person1@example.com',
+      'person1@example.com',
+      'person1@example.com',
+      'person2@example.com',
+    ]);
+    vi.setSystemTime((Math.floor(T / 86400) + 1) * 86400000);
+    await createHub(db, env).hub.alarm();
+    expect(attempted.slice(4)).toEqual(['pending@example.com']);
+    const skips = log.mock.calls.filter(([message]) =>
+      String(message).includes('recipient skipped'),
+    );
+    expect(skips).toHaveLength(1);
+    expect(JSON.stringify(skips)).not.toContain('person1@example.com');
+  });
+
+  it('bounds refusals after changing providers with a deferred Resend batch', async () => {
+    const attempted: string[] = [];
+    const { hub, db, env, page, settle } = subscriberAlarmFixture(async ({ to }) => {
+      attempted.push(to[0]!);
+      if (to[0] === 'person1@example.com') throw new Error('recipient refused');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    confirmed(db, 2);
+    const records = [check('api', down())];
+    const resend = { subscribers: settings };
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ name: 'daily_quota_exceeded' }, { status: 429 }),
+    );
+    hub.record(T, records, policy, true, resend);
+    await settle();
+    vi.setSystemTime(T * 1000);
+    await hub.alarm();
+    const midnight = (Math.floor(T / 86400) + 1) * 86400;
+    hub.record(midnight, records, policy, true, page);
+    await settle();
+    for (const delay of [0, 30, 90]) {
+      vi.setSystemTime((midnight + delay) * 1000);
+      await createHub(db, env).hub.alarm();
+    }
+    expect(attempted).toEqual([
+      'person1@example.com',
+      'person1@example.com',
+      'person1@example.com',
+      'person2@example.com',
+    ]);
+  });
+
+  it.each(['off', 'private', 'private monitor', 'off with a legacy queue row'] as const)(
+    'recovers while %s, then enables and drains without stale news',
+    async (mode) => {
+      const sent: string[] = [];
+      const { hub, db, env, page, settle } = subscriberAlarmFixture(async ({ subject }) => {
+        sent.push(subject);
+      });
+      confirmed(db, 1);
+      const failed = hub.record(T, [check('api', down())], policy, true, page);
+      hub.confirmAlerts(failed.alerts.map((alert) => ({ ...alert, delivered: true })));
+      if (mode === 'off with a legacy queue row') {
+        db.exec('UPDATE incidents SET subscriber_down_id = 0');
+      }
+      const paused =
+        mode === 'off' || mode === 'off with a legacy queue row'
+          ? {}
+          : mode === 'private'
+            ? { ...page, visibility: 'private' as const }
+            : page;
+      const passing = check('api', up());
+      const failing = check('api', down());
+      if (mode === 'private monitor') passing.monitor.private = failing.monitor.private = true;
+      hub.record(T + 30, [failing], policy, mode === 'private monitor', paused);
+      hub.record(T + 60, [passing], policy, mode === 'private monitor', paused);
+      await settle();
+      const restarted = createHub(db, env).hub;
+      restarted.record(T + 120, [check('api', up())], policy, true, page);
+      vi.setSystemTime((T + 120) * 1000);
+      await restarted.alarm();
+      expect(sent).toEqual([]);
+      expect(outbox(db)).toEqual([]);
+    },
+  );
+
+  it('discards queued outage mail when a removed monitor returns healthy before delivery', async () => {
+    const sent: string[] = [];
+    const { hub, db, env, page, settle } = subscriberAlarmFixture(async ({ subject }) => {
+      sent.push(subject);
+    });
+    confirmed(db, 1);
+    hub.record(T, [check('api', down())], policy, true, page);
+    expect(outbox(db)).toHaveLength(1);
+    hub.record(T + 60, [check('other', up())], policy, true, page);
+    await settle();
+    const restarted = createHub(db, env).hub;
+    restarted.record(T + 120, [check('api', up()), check('other', up())], policy, true, page);
+    vi.setSystemTime((T + 120) * 1000);
+    await restarted.alarm();
+    expect(sent).toEqual([]);
+    expect(outbox(db)).toEqual([]);
+  });
+
+  it('does not send a legacy down notice again after a disabled recovery and a reopen', async () => {
+    const sent: string[] = [];
+    const { hub, db, page, settle } = subscriberAlarmFixture(async ({ subject }) => {
+      sent.push(subject);
+    });
+    confirmed(db, 1);
+    const failed = hub.record(T, [check('api', down())], policy, true, page);
+    hub.confirmAlerts(failed.alerts.map((alert) => ({ ...alert, delivered: true })));
+    db.exec('UPDATE incidents SET subscriber_down_id = 0');
+    hub.record(T + 60, [check('api', up())], policy, false, {});
+    hub.record(T + 120, [check('api', down())], policy, true, page);
+    await settle();
+    vi.setSystemTime((T + 120) * 1000);
+    await hub.alarm();
+    expect(sent).toEqual(['api is down']);
+    expect(outbox(db)).toEqual([]);
+  });
+
+  it('repairs a failed enqueue wakeup after restart on unchanged checks without routine alarm writes', async () => {
+    const sent: string[] = [];
+    const { hub, db, env, storage, page, settle } = subscriberAlarmFixture(async ({ subject }) => {
+      sent.push(subject);
+    });
+    confirmed(db, 1);
+    const failure = new Error('injected alarm failure');
+    const arm = vi.spyOn(storage, 'setAlarm').mockRejectedValue(failure);
+    hub.record(T, [check('api', down())], policy, true, page);
+    expect(await settle()).toContain(failure);
+    arm.mockRestore();
+    const restarted = createHub(db, env);
+    const initial = vi.spyOn(restarted.storage, 'setAlarm');
+    restarted.hub.record(T + 60, [check('api', down())], policy, true, page);
+    await Promise.resolve();
+    expect(await restarted.storage.getAlarm()).toBe((T + 60) * 1000);
+    restarted.hub.record(T + 61, [check('api', down())], policy, true, page);
+    await Promise.resolve();
+    expect(initial).toHaveBeenCalledTimes(1);
+    vi.setSystemTime((T + 60) * 1000);
+    await restarted.storage.deleteAlarm();
+    await restarted.hub.alarm();
+    expect(sent).toEqual([expect.stringContaining('is down')]);
+    initial.mockClear();
+    restarted.hub.record(T + 120, [check('api', down())], policy, true, page);
+    await Promise.resolve();
+    expect(initial).not.toHaveBeenCalled();
+  });
+
+  it.each(['cloudflare', 'resend'] as const)(
+    'preserves an earlier incident wakeup after a late %s confirmation quota refusal',
+    async (provider) => {
+      const requested: string[] = [];
+      const entered = deferred<void>();
+      const reply = deferred<void>();
+      const { hub, db, storage, page, settle } = subscriberAlarmFixture(async ({ to }) => {
+        requested.push(to[0]!);
+        entered.resolve();
+        await reply.promise;
+        throw Object.assign(new Error('quota'), { code: 'E_DAILY_LIMIT_EXCEEDED' });
+      });
+      vi.stubGlobal('fetch', async () => {
+        requested.push('resend');
+        entered.resolve();
+        await reply.promise;
+        return Response.json({ name: 'daily_quota_exceeded' }, { status: 429 });
+      });
+      const config = { subscribers: { ...page.subscribers, provider, dailySendCap: 1 } };
+      confirmed(db, 1);
+      hub.record(T - 60, [check('api', up())], policy, true, config);
+      hub.subscribe('pending@example.com', T);
+      await settle();
+      vi.setSystemTime(T * 1000);
+      await storage.deleteAlarm();
+      const running = hub.alarm();
+      await entered.promise;
+      hub.record(T + 10, [check('api', down())], policy, true, config);
+      await settle();
+      reply.resolve();
+      await running;
+      expect(await storage.getAlarm()).toBe((T + 10) * 1000);
+      vi.setSystemTime((T + 10) * 1000);
+      await storage.deleteAlarm();
+      await hub.alarm();
+      expect(requested).toHaveLength(1);
+      expect(await storage.getAlarm()).toBe((Math.floor(T / 86400) + 1) * 86400000);
+    },
+  );
+
+  it.each(['E_RATE_LIMIT_EXCEEDED', 'E_INTERNAL_SERVER_ERROR', 'E_EMAIL_SENDING_NOT_READY'])(
+    'keeps %s retryable beyond the recipient refusal budget',
+    async (code) => {
+      const delivered: string[] = [];
+      let unavailable = true;
+      const { hub, db, env, page, settle } = subscriberAlarmFixture(async ({ to }) => {
+        if (unavailable) throw Object.assign(new Error('try later'), { code });
+        delivered.push(to[0]!);
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      confirmed(db, 2);
+      hub.record(T, [check('api', down())], policy, true, page);
+      await settle();
+      for (const delay of [0, 30, 90, 210, 450]) {
+        vi.setSystemTime((T + delay) * 1000);
+        await createHub(db, env).hub.alarm();
+      }
+      unavailable = false;
+      vi.setSystemTime((T + 930) * 1000);
+      await createHub(db, env).hub.alarm();
+      expect(delivered).toEqual(['person1@example.com', 'person2@example.com']);
+    },
+  );
+
+  it('lets a waiting alarm retry cleanup after the first drain fails without resending mail', async () => {
+    const send = vi.fn<SubscriberEmailBinding['send']>().mockResolvedValue(undefined);
+    const { hub, db, storage, page, settle } = subscriberAlarmFixture(send);
+    confirmed(db, 1);
+    hub.record(T, [check('api', down())], policy, true, page);
+    await settle();
+    vi.setSystemTime(T * 1000);
+    const failure = new Error('injected alarm cleanup failure');
+    const cleanup = vi.spyOn(storage, 'deleteAlarm').mockRejectedValueOnce(failure);
+    const results = await Promise.allSettled([hub.alarm(), hub.alarm()]);
+    expect(results).toEqual([
+      { status: 'rejected', reason: failure },
+      { status: 'fulfilled', value: undefined },
+    ]);
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not give a second claimant the same recipient before the first reply settles', async () => {
+    const requested: string[] = [];
+    const entered = deferred<void>();
+    const reply = deferred<void>();
+    const { hub, db, page, settle } = subscriberAlarmFixture(async ({ to }) => {
+      requested.push(to[0]!);
+      entered.resolve();
+      await reply.promise;
+    });
+    confirmed(db, 2);
+    hub.record(T, [check('api', down())], policy, true, page);
+    await settle();
+    vi.setSystemTime(T * 1000);
+    const first = hub.alarm();
+    await entered.promise;
+    const second = hub.alarm();
+    await vi.advanceTimersByTimeAsync(0);
+    reply.resolve();
+    await Promise.all([first, second]);
+    expect(requested).toEqual(['person1@example.com', 'person2@example.com']);
+  });
+
+  it('does not start another send after privacy changes while the first reply is late', async () => {
+    const requested: string[] = [];
+    const entered = deferred<void>();
+    const reply = deferred<void>();
+    const { hub, db, page, settle } = subscriberAlarmFixture(async ({ to }) => {
+      requested.push(to[0]!);
+      entered.resolve();
+      await reply.promise;
+    });
+    confirmed(db, 2);
+    hub.record(T, [check('api', down())], policy, true, page);
+    await settle();
+    vi.setSystemTime(T * 1000);
+    const running = hub.alarm();
+    await entered.promise;
+    hub.record(T + 30, [check('api', down())], policy, false, { ...page, visibility: 'private' });
+    reply.resolve();
+    await running;
+    expect(requested).toEqual(['person1@example.com']);
+    hub.record(T + 60, [check('api', down())], policy, true, page);
+    await settle();
+    vi.setSystemTime((T + 60) * 1000);
+    await hub.alarm();
+    expect(requested).toEqual(['person1@example.com', 'person2@example.com']);
+  });
+});
 
 describe('subscriber alarm drain', () => {
   it('persists only alarm fields and writes the settings row only when they change', () => {
@@ -314,6 +740,35 @@ describe('subscriber alarm drain', () => {
     );
     expect(sent).toEqual([]);
   });
+
+  it.each([400, 422, 'timeout'] as const)(
+    'allows replacement after Resend drops a confirmation: %s',
+    async (failure) => {
+      const { hub, db } = createHub(undefined, mailEnv);
+      const { network, sent } = captureMail();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const email = 'retry@example.com';
+      expect(hub.subscribe(email, T, 1)).toBe(true);
+      if (failure === 'timeout') network.mockRejectedValueOnce(new Error('connection lost'));
+      else
+        network.mockResolvedValueOnce(
+          Response.json({ name: 'invalid_parameter' }, { status: failure }),
+        );
+      await hub.drainSubscriberOutbox(settings, [], T);
+      const now = failure === 'timeout' ? T + 23 * 3600 : T;
+      if (failure === 'timeout') {
+        expect(hub.subscribe(email, T + 60, 1)).toBe(false);
+        await hub.drainSubscriberOutbox(settings, [], now);
+      }
+      expect(network).toHaveBeenCalledTimes(1);
+      expect(outbox(db)).toEqual([]);
+      expect(hub.subscribe(email, now, 1)).toBe(true);
+      await hub.drainSubscriberOutbox(settings, [], now);
+      expect(sent).toHaveLength(1);
+      expect(hub.confirmSubscriber(email, '1', now)).toBe(false);
+      expect(hub.confirmSubscriber(email, '2', now)).toBe(true);
+    },
+  );
 
   it('does not retry ambiguous batches after the provider forgets their idempotency key', async () => {
     const { hub, db } = createHub(undefined, mailEnv);
@@ -764,6 +1219,10 @@ it('uses the delivery index without a temporary B-tree', () => {
     'USING INDEX subscriber_outbox_delivery',
   );
   expect(plan.map(({ detail }) => detail).join('\n')).not.toContain('TEMP B-TREE');
+  const repair = db.prepare('EXPLAIN QUERY PLAN SELECT 1 FROM subscriber_outbox LIMIT 1').all();
+  expect(repair.map(({ detail }) => detail).join('\n')).toMatch(
+    /USING (?:COVERING )?INDEX subscriber_outbox_delivery/,
+  );
   const partner = db
     .prepare(
       "EXPLAIN QUERY PLAN SELECT id FROM subscriber_outbox WHERE (kind = 'confirm') = 0 AND id > ? AND incident_id = ? AND kind = 'recovered' AND sent_to = 0 AND batch_index = 0 AND batch IS NULL LIMIT 1",

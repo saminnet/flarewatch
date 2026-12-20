@@ -50,7 +50,10 @@ export function DeleteMaintenanceDialog({
           <DialogClose render={<Button variant="outline">Cancel</Button>} />
           <Button
             variant="destructive"
-            onClick={() => maintenance && deleteMutation.mutate(maintenance.id)}
+            onClick={() =>
+              maintenance &&
+              deleteMutation.mutate({ id: maintenance.id, expected: maintenance.updatedAt })
+            }
             disabled={deleteMutation.isPending}
           >
             {deleteMutation.isPending ? 'Deleting...' : 'Delete'}

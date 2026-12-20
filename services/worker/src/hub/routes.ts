@@ -60,23 +60,34 @@ export async function handleHubRequest(request: Request, env: Env): Promise<Resp
 
   const id = decodeId(pathname.slice(MAINTENANCE_PREFIX.length));
   if (id === null) return Response.json({ error: 'Invalid id' }, { status: 400 });
-  if (method === 'PUT') {
-    const maintenance = toStoredMaintenance(
-      await readJsonUpTo(request, 64 * 1024).catch(() => null),
-    );
-    if (!maintenance || maintenance.id !== id) {
-      return Response.json({ error: 'Invalid maintenance' }, { status: 400 });
-    }
-    if (!(await getHub(env).putMaintenance(maintenance))) {
-      return Response.json({ error: 'Too many maintenance windows' }, { status: 400 });
-    }
-    return new Response(null, { status: 204 });
+  if (method !== 'PUT' && method !== 'DELETE') return null;
+
+  const version = request.headers.get('X-FlareWatch-Maintenance-Version');
+  const expected = version === null ? undefined : version.trim() ? Number(version) : NaN;
+  if (expected !== undefined && !Number.isFinite(expected)) {
+    return Response.json({ error: 'Invalid maintenance version' }, { status: 400 });
   }
   if (method === 'DELETE') {
-    const deleted = await getHub(env).deleteMaintenance(id);
-    return new Response(null, { status: deleted ? 204 : 404 });
+    return maintenanceWriteResponse(await getHub(env).deleteMaintenance(id, expected));
   }
-  return null;
+  const maintenance = toStoredMaintenance(await readJsonUpTo(request, 64 * 1024).catch(() => null));
+  if (!maintenance || maintenance.id !== id) {
+    return Response.json({ error: 'Invalid maintenance' }, { status: 400 });
+  }
+  if (expected !== undefined) {
+    return maintenanceWriteResponse(await getHub(env).editMaintenance(maintenance, expected));
+  }
+  return maintenanceWriteResponse(await getHub(env).putMaintenance(maintenance));
+}
+
+function maintenanceWriteResponse(status: 204 | 400 | 404 | 409): Response {
+  if (status === 204) return new Response(null, { status });
+  const error = {
+    400: 'Too many maintenance windows',
+    404: 'Maintenance not found',
+    409: 'Maintenance window changed. Close and reopen the dialog to try again.',
+  }[status];
+  return Response.json({ error }, { status });
 }
 
 async function handleAnnouncement(

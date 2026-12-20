@@ -24,7 +24,7 @@ export async function readMemberSnapshot(): Promise<Snapshot> {
  * One monitor's latency, for whoever may see that monitor. Anything else gets
  * an empty list, so the answer does not reveal that a hidden monitor exists.
  */
-export async function readMonitorLatency(id: string): Promise<LatencySample[]> {
+export async function readMonitorLatency(id: string): Promise<LatencySample[] | null> {
   const config = getConfig();
   const principal = await getPrincipal();
   if (!principal && isPrivateOnly(config)) return [];
@@ -32,6 +32,6 @@ export async function readMonitorLatency(id: string): Promise<LatencySample[]> {
   return logAndFallback(
     readLatency(id, canReadLatency(config, id, null)),
     'Error fetching latency:',
-    [],
+    null,
   );
 }

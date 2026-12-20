@@ -53,7 +53,7 @@ export function evaluateHeartbeat(
     heartbeat: withStatus(signal, 'down', deadline),
   });
 
-  if (lastStart !== undefined && (lastSuccess === undefined || lastStart > lastSuccess)) {
+  if (lastStart !== undefined && (lastSuccess === undefined || lastStart >= lastSuccess)) {
     return now <= deadline ? { heartbeat: withStatus(signal, 'running', deadline) } : overdue();
   }
   if (now <= deadline - monitor.graceSeconds) {
@@ -85,8 +85,9 @@ export function withMisses(
     const previousDue = next.lastMissDue ?? lastMiss - grace;
     firstDue = Math.max(firstDue, nextDueAfter(monitor, previousDue));
   }
-  if (firstDue > now - grace) return next;
-  const later = dueTimesAfter(monitor, firstDue, now - grace, HEARTBEAT_RUN_HISTORY);
+  const lastElapsedDue = now - grace - 1;
+  if (firstDue > lastElapsedDue) return next;
+  const later = dueTimesAfter(monitor, firstDue, lastElapsedDue, HEARTBEAT_RUN_HISTORY);
   const misses = [...(previousMisses ?? []), firstDue + grace, ...later.map((due) => due + grace)];
   // With shorter grace, a later occurrence can have an earlier deadline.
   if (lastMiss !== undefined && firstDue + grace < lastMiss) misses.sort((a, b) => a - b);

@@ -54,9 +54,19 @@ export function normalizeMaintenanceUpdates(
   return updates;
 }
 
-function parseMaintenancePayload(body: unknown): { id: string; updates: unknown } | null {
-  if (!isJsonObject(body) || !isNonEmptyString(body.id)) return null;
-  return { id: body.id, updates: body.updates };
+function parseMaintenancePayload(
+  body: unknown,
+): { id: string; expected: number | undefined; updates: unknown } | { error: string } {
+  if (!isJsonObject(body) || !isNonEmptyString(body.id)) return { error: 'id is required' };
+  const { id, updates, expected } = body;
+  if (expected !== undefined && (typeof expected !== 'number' || !Number.isFinite(expected))) {
+    return { error: 'Invalid maintenance version' };
+  }
+  return { id, updates, expected };
+}
+
+async function findMaintenance(id: string): Promise<Maintenance | undefined> {
+  return (await fetchMaintenances()).find((window) => window.id === id);
 }
 
 export const Route = createFileRoute('/api/admin/maintenances')({
@@ -94,7 +104,7 @@ export const Route = createFileRoute('/api/admin/maintenances')({
 
           return Response.json(maintenance, { status: 201 });
         } catch (error) {
-          if (error instanceof MaintenanceRefused) return jsonError(error.message, 400);
+          if (error instanceof MaintenanceRefused) return jsonError(error.message, error.status);
           console.error('Error creating maintenance:', error);
           return jsonError('Internal server error', 500);
         }
@@ -104,15 +114,16 @@ export const Route = createFileRoute('/api/admin/maintenances')({
         try {
           const payload = parseMaintenancePayload(await readBody(request));
 
-          if (!payload) {
-            return jsonError('id is required', 400);
-          }
+          if ('error' in payload) return jsonError(payload.error, 400);
 
-          const maintenances = await fetchMaintenances();
-          const current = maintenances.find((m) => m.id === payload.id);
-
-          if (!current) {
-            return jsonError('Maintenance not found', 404);
+          const current = await findMaintenance(payload.id);
+          if (!current) return jsonError('Maintenance not found', 404);
+          const expected = payload.expected ?? current.updatedAt;
+          if (current.updatedAt !== expected) {
+            return jsonError(
+              'Maintenance window changed. Close and reopen the dialog to try again.',
+              409,
+            );
           }
 
           const updates = normalizeMaintenanceUpdates(payload.updates, current);
@@ -125,15 +136,15 @@ export const Route = createFileRoute('/api/admin/maintenances')({
             ...updates,
             id: current.id,
             createdAt: current.createdAt,
-            updatedAt: Date.now(),
+            updatedAt: Math.max(Date.now(), expected + 1),
           };
 
-          await saveMaintenance(updated);
+          await saveMaintenance(updated, expected);
           await forgetCachedView();
 
           return Response.json(updated);
         } catch (error) {
-          if (error instanceof MaintenanceRefused) return jsonError(error.message, 400);
+          if (error instanceof MaintenanceRefused) return jsonError(error.message, error.status);
           console.error('Error updating maintenance:', error);
           return jsonError('Internal server error', 500);
         }
@@ -143,16 +154,15 @@ export const Route = createFileRoute('/api/admin/maintenances')({
         try {
           const payload = parseMaintenancePayload(await readBody(request));
 
-          if (!payload) {
-            return jsonError('id is required', 400);
-          }
+          if ('error' in payload) return jsonError(payload.error, 400);
 
-          if (!(await deleteMaintenance(payload.id))) {
-            return jsonError('Maintenance not found', 404);
-          }
+          const expected = payload.expected ?? (await findMaintenance(payload.id))?.updatedAt;
+          if (expected === undefined) return jsonError('Maintenance not found', 404);
+          await deleteMaintenance(payload.id, expected);
           await forgetCachedView();
           return new Response(null, { status: 204 });
         } catch (error) {
+          if (error instanceof MaintenanceRefused) return jsonError(error.message, error.status);
           console.error('Error deleting maintenance:', error);
           return jsonError('Internal server error', 500);
         }

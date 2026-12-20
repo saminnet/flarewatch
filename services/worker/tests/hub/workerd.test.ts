@@ -54,9 +54,18 @@ it('atomically appends progress, accepts eleven CJK updates and enforces update 
     send('POST', { status: 'monitoring', body, by: 'Pat' }, '/announcements/progress/updates');
   const concurrent = await Promise.all([append('First'), append('Second')]);
   expect(concurrent.map((r) => r.status)).toEqual([200, 200]);
-  const saved: unknown = await concurrent[1]!.json();
-  if (!isValidAnnouncement(saved)) throw new Error('Expected announcement');
-  expect(saved.updates?.map((u) => u.body)).toEqual(['First', 'Second']);
+  const saved = (await view('flarewatch')).body.announcements[0];
+  const bodies = saved?.updates?.map((update) => update.body);
+  expect(bodies).toEqual(expect.arrayContaining(['First', 'Second']));
+  expect(bodies).toHaveLength(2);
+  for (const [index, response] of concurrent.entries()) {
+    const reply: unknown = await response.json();
+    if (!isValidAnnouncement(reply)) throw new Error('Expected announcement');
+    const body = index === 0 ? 'First' : 'Second';
+    expect(reply.updates?.map((update) => update.body)).toEqual(
+      bodies?.slice(0, bodies.indexOf(body) + 1),
+    );
+  }
   expect((await append('x'.repeat(2001))).status).toBe(400);
   for (let i = 0; i < 11; i++) expect((await append('界'.repeat(2000))).status).toBe(200);
   for (let i = 13; i < 20; i++) expect((await append(`Update ${i}`)).status).toBe(200);
@@ -930,6 +939,25 @@ describe('subscribers in workerd', () => {
     expect((await action(hub, 'subscribe', T0 + DAY, '&max=1&email=other@example.com')).body).toBe(
       true,
     );
+  });
+
+  it('replaces a dropped signup at capacity and retires its delivery receipt', async () => {
+    const hub = 'subscriber-replacement';
+    const now = Math.floor(Date.now() / 1000);
+    expect((await action(hub, 'subscribe', now, '&max=1')).body).toBe(true);
+    for (const delay of [0, 30, 90])
+      await drain(hub, now + delay, 10, '&provider=cloudflare&fail=true');
+    const sql = await storage(hub);
+    expect(await sql.exec('SELECT subscriber_id FROM dropped_confirmations')).toEqual([
+      { subscriber_id: 1 },
+    ]);
+    expect((await action(hub, 'subscribe', now + 90, '&max=1&email=other@example.com')).body).toBe(
+      false,
+    );
+    expect((await action(hub, 'subscribe', now + 90, '&max=1')).body).toBe(true);
+    expect(await sql.exec('SELECT subscriber_id FROM dropped_confirmations')).toEqual([]);
+    expect((await action(hub, 'confirm', now + 91)).body).toBe(false);
+    expect((await action(hub, 'confirm', now + 91, '&generation=2')).body).toBe(true);
   });
 
   it('adds no rows to a healthy run and adds one outbox row for an eligible event', async () => {

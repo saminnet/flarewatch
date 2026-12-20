@@ -33,14 +33,24 @@ const SNAPSHOTS = {
 
 export const snapshotQuery = (audience: Viewer) =>
   queryOptions({
-    queryFn: () => SNAPSHOTS[audience].read(),
+    queryFn: async ({ client, queryKey }) => {
+      const snapshot = await SNAPSHOTS[audience].read();
+      if (snapshot.state === null && client.getQueryData<Snapshot>(queryKey)?.state)
+        throw new Error('Status refresh failed');
+      return snapshot;
+    },
     queryKey: SNAPSHOTS[audience].key,
     staleTime: QUERY_STALE_TIME.DEFAULT, // 30 seconds; the hub updates once a minute
   });
 
 export const latencyQuery = (monitorId: string) =>
   queryOptions({
-    queryFn: () => getMonitorLatency({ data: { id: monitorId } }),
+    queryFn: async ({ client, queryKey }) => {
+      const samples = await getMonitorLatency({ data: { id: monitorId } });
+      if (samples === null && client.getQueryData(queryKey) !== undefined)
+        throw new Error('Latency refresh failed');
+      return samples ?? [];
+    },
     queryKey: qk.latency(monitorId),
     staleTime: QUERY_STALE_TIME.DEFAULT,
   });

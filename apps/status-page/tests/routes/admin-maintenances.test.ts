@@ -4,7 +4,7 @@ import { normalizeMaintenanceUpdates, Route } from '@/routes/api/admin/maintenan
 import { stubMonitorWorker } from '../helpers/bindings';
 import { memoryKv } from '../helpers/kv';
 
-function getHandler(method: 'POST' | 'PUT') {
+function getHandler(method: 'GET' | 'POST' | 'PUT' | 'DELETE') {
   const options = Route.options as { server?: { handlers?: Record<string, Handler> } };
   const handler = options.server?.handlers?.[method];
   if (!handler) throw new Error(`${method} handler not found on the maintenances route`);
@@ -268,6 +268,65 @@ describe('PUT /api/admin/maintenances', () => {
     expect(Object.keys(body as object).sort()).toEqual(
       ['body', 'color', 'createdAt', 'id', 'start', 'title', 'updatedAt'].sort(),
     );
+  });
+});
+
+describe('maintenance write conflicts', () => {
+  function send(method: 'PUT' | 'DELETE', body: unknown) {
+    return getHandler(method)({
+      request: new Request('https://flarewatch.test/api/admin/maintenances', {
+        method,
+        body: JSON.stringify(body),
+      }),
+    });
+  }
+
+  function bindHub(options?: { removeAfterRead?: boolean }) {
+    let stored: Maintenance | undefined = current;
+    stubMonitorWorker(async (_url, init) => {
+      if (!init?.method) {
+        const response = Response.json(stored ? [stored] : []);
+        if (options?.removeAfterRead) stored = undefined;
+        return response;
+      }
+      const version = new Headers(init.headers).get('X-FlareWatch-Maintenance-Version');
+      if (version !== null && !stored) return new Response(null, { status: 404 });
+      if (version !== null && Number(version) !== stored?.updatedAt) {
+        return Response.json({ error: 'Maintenance window changed.' }, { status: 409 });
+      }
+      if (init.method === 'DELETE') stored = undefined;
+      else if (typeof init.body === 'string') stored = JSON.parse(init.body) as Maintenance;
+      return new Response(null, { status: 204 });
+    });
+    return async () =>
+      (
+        await getHandler('GET')({
+          request: new Request('https://flarewatch.test/api/admin/maintenances'),
+        })
+      ).json();
+  }
+
+  it('keeps the newer edit when a stale form saves or deletes, even at the same clock time', async () => {
+    const list = bindHub();
+    vi.spyOn(Date, 'now').mockReturnValue(0);
+    const version = { id: current.id, expected: current.updatedAt };
+    expect((await send('PUT', { ...version, updates: { body: 'Newer edit' } })).status).toBe(200);
+    const lateSave = await send('PUT', { ...version, updates: { body: 'Late edit' } });
+    expect(await list()).toEqual([{ ...current, body: 'Newer edit', updatedAt: 1 }]);
+    expect(lateSave.status).toBe(409);
+    expect((await send('DELETE', version)).status).toBe(409);
+    expect(await list()).toEqual([{ ...current, body: 'Newer edit', updatedAt: 1 }]);
+    expect((await send('DELETE', { ...version, expected: 1 })).status).toBe(204);
+    expect(await list()).toEqual([]);
+  });
+
+  it('does not restore a window deleted after the API read it, even for an old client', async () => {
+    const list = bindHub({ removeAfterRead: true });
+    const body = { id: current.id, updates: { body: 'Late edit' } };
+    const lateSave = await send('PUT', body);
+    expect(await list()).toEqual([]);
+    expect(lateSave.status).toBe(404);
+    expect((await send('PUT', body)).status).toBe(404);
   });
 });
 

@@ -1,7 +1,7 @@
 import { claimCallbacks, confirmCallbacks, enqueueCallbacks } from './callbacks';
 import { readExpiry, stepExpiryReceipt, type ExpiryRow } from './expiry-lifecycle';
 import { stepReminder } from './follow-up-lifecycle';
-import { FailureStreakState, stepFailureStreak } from './failure-streak';
+import { FailureStreakState, stepFailureStreak, type FailureStreakEvent } from './failure-streak';
 import { DurableObject } from 'cloudflare:workers';
 import { initialRunStatus } from '@flarewatch/shared/initial-run';
 import * as z from 'zod/mini';
@@ -17,6 +17,7 @@ import {
   normalizeAnnouncement,
   toStoredAnnouncement,
   parseHeartbeatSignal,
+  success,
   parseMaintenances,
   type Announcement,
   type Maintenance,
@@ -110,6 +111,9 @@ export class MonitorHub extends DurableObject<Env> {
   private readonly incidents: Incidents;
   private readonly alerts: Alerts;
   private readonly subscribers: Subscribers;
+  private subscriberSettingsVersion = 0;
+  private subscriberWakeVersion = 0;
+  private subscriberDrain: Promise<void> | undefined;
   private revision = crypto.randomUUID();
 
   conditionalView(revision: string | null) {
@@ -224,6 +228,7 @@ export class MonitorHub extends DurableObject<Env> {
         const { monitor } = record;
         const row = rows.get(monitor.id);
         let result: CheckResult | undefined;
+        let checkedAt = now;
 
         if (record.monitor.method !== 'HEARTBEAT') {
           const check = 'check' in record ? record.check : undefined;
@@ -240,12 +245,23 @@ export class MonitorHub extends DurableObject<Env> {
         } else {
           if (skip(monitor.id)) continue;
           const stored = readHeartbeat(row);
-          const evaluation = evaluateHeartbeat(
-            record.monitor,
-            parseHeartbeatSignal(stored ?? {}) ?? {},
-            now,
-          );
+          if (row?.failure_count) this.updateStreak(monitor.id, row, { type: 'reset', now });
+          const signal = parseHeartbeatSignal(stored ?? {}) ?? {};
+          // A ping can arrive while the other probes are in flight.
+          checkedAt = Math.max(now, signal.lastFail ?? signal.lastSuccess ?? now);
+          const evaluation = evaluateHeartbeat(record.monitor, signal, checkedAt);
           result = evaluation.result;
+          const outage = open.get(monitor.id);
+          // A new start can mask a success between checks, but cannot resolve an outage by itself.
+          if (
+            evaluation.heartbeat.status === 'running' &&
+            outage &&
+            signal.lastSuccess !== undefined &&
+            signal.lastSuccess >=
+              (outage.relapsedAt ?? outage.reopenedAt ?? outage.incident.start[0] ?? now)
+          ) {
+            result = success(0);
+          }
           if (evaluation.heartbeat.lastFail !== undefined) {
             if (evaluation.heartbeat.exitCode !== undefined) {
               reports.set(monitor.id, { kind: 'exitCode', code: evaluation.heartbeat.exitCode });
@@ -254,13 +270,15 @@ export class MonitorHub extends DurableObject<Env> {
             }
           }
           const heartbeat = JSON.stringify(
-            withMisses(record.monitor, evaluation.heartbeat, stored?.misses, now),
+            withMisses(record.monitor, evaluation.heartbeat, stored?.misses, checkedAt),
           );
-          if (heartbeat !== row?.heartbeat) this.writeHeartbeat(monitor.id, heartbeat);
+          if (heartbeat !== row?.heartbeat || row.warning)
+            this.writeHeartbeat(monitor.id, heartbeat);
+          warnings.delete(monitor.id);
         }
 
-        const update = this.applyResult(monitor, result, row, open, now, warnings);
-        if (update) updates.push(update);
+        const update = this.applyResult(monitor, result, row, open, checkedAt, warnings);
+        if (update) updates.push(checkedAt === now ? update : { ...update, checkedAt });
       }
 
       if (Object.keys(samples).length > 0) {
@@ -337,12 +355,17 @@ export class MonitorHub extends DurableObject<Env> {
       // outage now, and its row goes once retention below has removed its incidents.
       const configured = new Set([...monitors.map(({ id }) => id), ...newer]);
       for (const [monitorId, incident] of open) {
-        if (!configured.has(monitorId)) this.incidents.close(incident, now);
+        if (configured.has(monitorId)) continue;
+        if (incident.alert.subscriberNotified) this.subscribers.retireDown(incident.id);
+        this.incidents.close(incident, now);
       }
       this.incidents.expire(now - HISTORY_RETENTION_SECONDS);
-      for (const id of rows.keys()) {
-        if (!configured.has(id) && !this.incidents.has(id)) {
+      for (const [id, row] of rows) {
+        if (configured.has(id)) continue;
+        if (!this.incidents.has(id)) {
           this.sql.exec('DELETE FROM monitors WHERE id = ?', id);
+        } else if (row.failure_count) {
+          this.updateStreak(id, row, { type: 'reset', now });
         }
       }
       for (const maintenance of maintenances) {
@@ -381,6 +404,18 @@ export class MonitorHub extends DurableObject<Env> {
             policy,
           )
         : [];
+      for (const update of updates) {
+        if (update.changeType !== 'up') continue;
+        const closed = open.get(update.monitorId);
+        if (
+          closed?.alert.subscriberNotified &&
+          (!subscribers ||
+            !monitors.some(
+              (monitor) => monitor.id === update.monitorId && isPublicMonitor(monitor),
+            ))
+        )
+          this.subscribers.retireDown(closed.id);
+      }
       if (subscribers) this.enqueueAlerts(alerts, updates, open, monitors, now, run, policy);
       if (!policy) this.sql.exec('DELETE FROM pending_recoveries');
       // Only operator channels get a job's report, so it is added after the subscriber queue above.
@@ -571,46 +606,54 @@ export class MonitorHub extends DurableObject<Env> {
       }
     }
     const warningJson = warning ? JSON.stringify(warning) : null;
-    if (warningJson !== (row?.warning ?? null))
+    if (monitor.method !== 'HEARTBEAT' && warningJson !== (row?.warning ?? null))
       this.sql.exec('UPDATE monitors SET warning = ? WHERE id = ?', warningJson, monitor.id);
     warnings.set(monitor.id, warning);
+    const streak = this.updateStreak(monitor.id, row, {
+      type: result.ok ? 'passed' : 'failed',
+      now,
+      heartbeat: monitor.method === 'HEARTBEAT',
+      hasOpenIncident: open.has(monitor.id),
+      threshold: monitor.method === 'HEARTBEAT' ? 1 : (monitor.downAfterChecks ?? 1),
+    });
+    return streak.apply
+      ? this.incidents.apply(monitor.id, result, open.get(monitor.id), now, streak.first)
+      : undefined;
+  }
+
+  private updateStreak(id: string, row: MonitorRow | undefined, event: FailureStreakEvent) {
     const streak = stepFailureStreak(
       row && row.failure_count > 0
         ? {
             state: FailureStreakState.Counting,
             count: row.failure_count,
-            first: row.first_failure_at ?? now,
+            first: row.first_failure_at ?? event.now,
           }
         : { state: FailureStreakState.Clear },
-      {
-        type: result.ok ? 'passed' : 'failed',
-        now,
-        heartbeat: monitor.method === 'HEARTBEAT',
-        hasOpenIncident: open.has(monitor.id),
-        threshold: monitor.method === 'HEARTBEAT' ? 1 : (monitor.downAfterChecks ?? 1),
-      },
+      event,
     );
     if (streak.write) {
       this.sql.exec(
         'UPDATE monitors SET failure_count = ?, first_failure_at = ? WHERE id = ?',
         streak.next.state === FailureStreakState.Counting ? streak.next.count : 0,
         streak.next.state === FailureStreakState.Counting ? streak.next.first : null,
-        monitor.id,
+        id,
       );
     }
-    return streak.apply
-      ? this.incidents.apply(monitor.id, result, open.get(monitor.id), now, streak.first)
-      : undefined;
+    return streak;
   }
 
   private storeSubscriberSettings(value: string, page: RecordPage, now: number): void {
     const [stored] = this.sql.exec<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'subscriber_settings'",
     );
-    if (stored?.value === value) return;
-    setMeta(this.sql, 'subscriber_settings', value);
+    const unchanged = stored?.value === value;
+    if (!unchanged) {
+      setMeta(this.sql, 'subscriber_settings', value);
+      this.subscriberSettingsVersion++;
+    }
     if (page.subscribers && page.visibility !== 'private')
-      this.ctx.waitUntil(this.scheduleSubscriberAlarm(now));
+      this.ctx.waitUntil(this.scheduleSubscriberAlarm(now, unchanged));
   }
 
   private enqueueAlerts(
@@ -639,7 +682,7 @@ export class MonitorHub extends DurableObject<Env> {
             closed.reopenedAt,
             run,
             update.incidentStartTime,
-            closed.upSince ?? now,
+            closed.upSince ?? update.checkedAt ?? now,
           ),
         );
       }
@@ -664,9 +707,29 @@ export class MonitorHub extends DurableObject<Env> {
     return this.subscribers.count();
   }
 
-  private async scheduleSubscriberAlarm(now: number): Promise<void> {
+  private async scheduleSubscriberAlarm(now: number, repair = false): Promise<void> {
+    const version = repair ? this.subscriberWakeVersion : ++this.subscriberWakeVersion;
+    const settings = this.subscriberSettingsVersion;
     const alarm = await this.ctx.storage.getAlarm();
+    if (version !== this.subscriberWakeVersion || settings !== this.subscriberSettingsVersion)
+      return;
+    if (repair) {
+      if (alarm !== null || this.subscriberDrain || !this.subscribers.hasQueuedMail()) return;
+      this.subscriberWakeVersion++;
+    }
     if (alarm === null || alarm > now * 1000) await this.ctx.storage.setAlarm(now * 1000);
+  }
+
+  private async runSubscriberDrain(drain: () => Promise<void>): Promise<void> {
+    // Only the owner reports its failure. Waiters still need to run their own drain.
+    while (this.subscriberDrain) await Promise.allSettled([this.subscriberDrain]);
+    const active = drain();
+    this.subscriberDrain = active;
+    try {
+      await active;
+    } finally {
+      this.subscriberDrain = undefined;
+    }
   }
 
   async drainSubscriberOutbox(
@@ -674,33 +737,50 @@ export class MonitorHub extends DurableObject<Env> {
     monitors: Monitor[],
     now: number,
   ): Promise<void> {
-    await drainSubscribers(
-      this.subscribers,
-      this.sql,
-      this.ctx.storage,
-      settings,
-      monitors,
-      this.env,
-      () => now,
+    await this.runSubscriberDrain(() =>
+      drainSubscribers(
+        this.subscribers,
+        this.sql,
+        this.ctx.storage,
+        settings,
+        monitors,
+        this.env,
+        () => now,
+      ),
     );
   }
 
   override async alarm(): Promise<void> {
-    const [stored] = this.sql.exec<{ value: string }>(
-      "SELECT value FROM meta WHERE key = 'subscriber_settings'",
-    );
-    if (!stored) return;
-    const settings = subscriberAlarmSchema.parse(parseJson(stored.value));
-    if (!settings.subscribers || settings.visibility === 'private') return;
-    await drainSubscribers(
-      this.subscribers,
-      this.sql,
-      this.ctx.storage,
-      settings.subscribers,
-      settings.monitors,
-      this.env,
-      () => Math.floor(Date.now() / 1000),
-    );
+    await this.runSubscriberDrain(async () => {
+      const [stored] = this.sql.exec<{ value: string }>(
+        "SELECT value FROM meta WHERE key = 'subscriber_settings'",
+      );
+      if (!stored) return;
+      const settings = subscriberAlarmSchema.parse(parseJson(stored.value));
+      if (!settings.subscribers || settings.visibility === 'private') return;
+      const version = this.subscriberSettingsVersion;
+      const wake = this.subscriberWakeVersion;
+      const current = () => version === this.subscriberSettingsVersion;
+      const ownsAlarm = () => current() && wake === this.subscriberWakeVersion;
+      await drainSubscribers(
+        this.subscribers,
+        this.sql,
+        {
+          setAlarm: async (at) => {
+            if (ownsAlarm()) await this.ctx.storage.setAlarm(at);
+          },
+          deleteAlarm: async () => {
+            if (ownsAlarm()) await this.ctx.storage.deleteAlarm();
+          },
+        },
+        settings.subscribers,
+        settings.monitors,
+        this.env,
+        () => Math.floor(Date.now() / 1000),
+        fetch,
+        current,
+      );
+    });
   }
 
   confirmAlerts(outcomes: AlertOutcome[], callbackClaim?: number): void {
@@ -743,7 +823,7 @@ export class MonitorHub extends DurableObject<Env> {
   private writeHeartbeat(monitorId: string, heartbeat: string): void {
     this.sql.exec(
       `INSERT INTO monitors (id, heartbeat) VALUES (?, ?)
-       ON CONFLICT (id) DO UPDATE SET heartbeat = excluded.heartbeat`,
+       ON CONFLICT (id) DO UPDATE SET heartbeat = excluded.heartbeat, warning = NULL`,
       monitorId,
       heartbeat,
     );
@@ -799,30 +879,48 @@ export class MonitorHub extends DurableObject<Env> {
     ).sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
   }
 
-  /** False, and nothing stored, when the id is new and the hub already holds MAX_MAINTENANCES. */
-  putMaintenance(maintenance: Maintenance): boolean {
-    this.revision = crypto.randomUUID();
-    const [existing] = this.sql.exec('SELECT 1 FROM maintenances WHERE id = ?', maintenance.id);
-    if (!existing) {
-      const [row] = this.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM maintenances');
-      if ((row?.count ?? 0) >= MAX_MAINTENANCES) return false;
-    }
+  putMaintenance(maintenance: Maintenance): 204 | 400 | 409 {
+    if (this.hasMaintenance(maintenance.id)) return 409;
+    const [row] = this.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM maintenances');
+    if ((row?.count ?? 0) >= MAX_MAINTENANCES) return 400;
     this.sql.exec(
-      `INSERT INTO maintenances (id, data) VALUES (?, ?)
-       ON CONFLICT (id) DO UPDATE SET data = excluded.data`,
+      'INSERT INTO maintenances (id, data) VALUES (?, ?)',
       maintenance.id,
       JSON.stringify(maintenance),
     );
-    return true;
+    this.revision = crypto.randomUUID();
+    return 204;
   }
 
-  deleteMaintenance(id: string): boolean {
-    this.revision = crypto.randomUUID();
-    const [row] = this.sql.exec<{ id: string }>(
-      'DELETE FROM maintenances WHERE id = ? RETURNING id',
-      id,
+  editMaintenance(maintenance: Maintenance, expected: number): 204 | 404 | 409 {
+    const [row] = this.sql.exec(
+      `UPDATE maintenances
+       SET data = json_set(?, '$.createdAt', json_extract(data, '$.createdAt'))
+       WHERE id = ? AND json_extract(data, '$.updatedAt') = ? RETURNING id`,
+      JSON.stringify({ ...maintenance, updatedAt: Math.max(maintenance.updatedAt, expected + 1) }),
+      maintenance.id,
+      expected,
     );
-    return row !== undefined;
+    if (!row) return this.hasMaintenance(maintenance.id) ? 409 : 404;
+    this.revision = crypto.randomUUID();
+    return 204;
+  }
+
+  deleteMaintenance(id: string, expected?: number): 204 | 404 | 409 {
+    const [row] = this.sql.exec(
+      `DELETE FROM maintenances WHERE id = ?
+       AND (? IS NULL OR json_extract(data, '$.updatedAt') = ?) RETURNING id`,
+      id,
+      expected ?? null,
+      expected ?? null,
+    );
+    if (!row) return this.hasMaintenance(id) ? 409 : 404;
+    this.revision = crypto.randomUUID();
+    return 204;
+  }
+
+  private hasMaintenance(id: string): boolean {
+    return this.sql.exec('SELECT 1 FROM maintenances WHERE id = ?', id).length !== 0;
   }
 
   announcements(): Announcement[] {

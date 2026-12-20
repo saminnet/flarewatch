@@ -3,6 +3,7 @@ import { parseJson } from './sql';
 
 const batchSchema = z.object({
   sent: z.number(),
+  refusals: z.optional(z.number()),
   body: z.string(),
   lastId: z.number(),
   size: z.number(),
@@ -30,6 +31,7 @@ export type OutboxState = Cursor &
 export type OutboxEvent =
   | { type: 'batch built'; batch: Batch }
   | { type: 'advance recipient' }
+  | { type: 'recipient refused' }
   | { type: 'recipients changed'; body: string; size: number; key: string }
   | { type: 'reserve'; day: number; now: number }
   | { type: 'batch sent' }
@@ -50,11 +52,17 @@ export function stepOutbox(state: OutboxState, event: OutboxEvent): OutboxState 
       return state.status === OutboxStatus.Waiting
         ? { ...state, status: batchStatus(event.batch), batch: event.batch }
         : state;
-    case 'advance recipient':
+    case 'advance recipient': {
+      if (!state.batch) return state;
+      const { refusals: _refusals, ...batch } = state.batch;
+      return { ...state, attempts: 0, batch: { ...batch, sent: batch.sent + 1 } };
+    }
+    case 'recipient refused':
       return state.batch
         ? {
             ...state,
-            batch: { ...state.batch, sent: state.batch.sent + 1 },
+            attempts: state.attempts + 1,
+            batch: { ...state.batch, refusals: (state.batch.refusals ?? 0) + 1 },
           }
         : state;
     case 'recipients changed':

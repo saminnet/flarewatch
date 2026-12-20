@@ -7,17 +7,21 @@ export type FailureStreak =
   | { state: FailureStreakState.Clear }
   | { state: FailureStreakState.Counting; count: number; first: number };
 
-export type FailureStreakEvent = {
-  type: 'passed' | 'failed';
-  now: number;
-  heartbeat: boolean;
-  hasOpenIncident: boolean;
-  threshold: number;
-};
+export type FailureStreakEvent =
+  | { type: 'reset'; now: number }
+  | {
+      type: 'passed' | 'failed';
+      now: number;
+      heartbeat: boolean;
+      hasOpenIncident: boolean;
+      threshold: number;
+    };
 
 export function stepFailureStreak(streak: FailureStreak, event: FailureStreakEvent) {
-  if (event.heartbeat) return { next: streak, write: false, apply: true, first: event.now };
+  if (event.type !== 'reset' && event.heartbeat)
+    return { next: streak, write: false, apply: true, first: event.now };
   switch (event.type) {
+    case 'reset':
     case 'passed':
       return {
         next: { state: FailureStreakState.Clear } as const,
@@ -39,7 +43,7 @@ export function stepFailureStreak(streak: FailureStreak, event: FailureStreakEve
       };
     }
     default: {
-      const unreachable: never = event.type;
+      const unreachable: never = event;
       return unreachable;
     }
   }

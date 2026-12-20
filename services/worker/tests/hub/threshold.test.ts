@@ -1,6 +1,31 @@
 import { expect, it } from 'vite-plus/test';
 import type { CheckResult } from '@flarewatch/shared';
 import { createHub } from '../helpers/hub';
+import { check, down } from '../helpers/check-records';
+import { createHeartbeat } from '@flarewatch/shared/testing/monitors';
+
+it.each(['removal', 'heartbeat'] as const)('starts a new failure streak after %s', (change) => {
+  const { hub, db } = createHub();
+  const failure = check('api', down());
+  failure.monitor.downAfterChecks = 2;
+  hub.record(1000, [failure]);
+  if (change === 'removal') {
+    hub.record(1060, [failure]);
+    hub.record(1120, []);
+  } else {
+    const monitor = createHeartbeat({ id: 'api' });
+    hub.ping(monitor, 'success', 1100);
+    hub.record(1120, [{ monitor }]);
+  }
+  const restored = createHub(db).hub;
+  expect(restored.record(2200, [failure]).updates).toEqual([]);
+  expect(restored.record(2260, [failure]).updates).toMatchObject([
+    { changeType: 'down', incidentStartTime: 2200 },
+  ]);
+  const history = restored.view().monitors.api!.incidents;
+  expect(history[history.length - 1]?.start).toEqual([2200]);
+  if (change === 'removal') expect(history[0]?.end).toBe(1120);
+});
 
 it('counts actual failures, resets on success and starts the incident at the first failure', () => {
   const { hub } = createHub();

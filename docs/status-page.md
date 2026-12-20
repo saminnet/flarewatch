@@ -2,7 +2,7 @@
 
 The status page is a Worker that reads what the monitor Worker saves. Visitors see public monitors, their uptime and response times, and the incident and maintenance history.
 
-The main page picks up each new check run on its own, about once a minute, without a reload. A page in a background tab waits until you come back to it. If no check run has finished for 5 minutes, the page says its data is stale. The history and monitor pages show what was current when you opened them.
+The main page, History and monitor details refresh automatically while the tab is visible. A background tab waits until you return. If the last update is more than 5 minutes old, the page warns you that the data is stale and shows the last update time. History and monitor details keep showing the last available data if a refresh fails.
 
 ## Sign in
 
@@ -62,6 +62,18 @@ Pocket ID sends your groups when the client asks for them, so `group:` rules fol
 Sign in and open History to plan a maintenance window: a description, a start, and optionally a title, an end and the monitors it covers. The dashboard shows active and upcoming windows, and covered monitors send no down alerts while a window is active. History keeps incidents and ended windows for 90 days, and at most 1,000 past incidents, or about 1 MB of them, per monitor.
 
 Scripts can manage windows through `/api/admin/maintenances` (`GET`, `POST`, `PUT`, `DELETE`) with the same username and password in a Basic `Authorization` header. Each such call counts against the sign-in limit of 5 per minute per IP, like password attempts and provider sign-ins.
+
+To avoid overwriting someone else's changes, read the window with `GET` and save its numeric `updatedAt`. Send that value as `expected` alongside `id` in the JSON body of `PUT` or `DELETE`. For example:
+
+```json
+{
+  "id": "window-id",
+  "expected": 1797760800000,
+  "updates": { "body": "Replacing the backup server" }
+}
+```
+
+For `DELETE`, omit `updates`. If the window changed, the API returns `409` without writing. Read the window again and review the changes before retrying. A `404` means the window no longer exists. Older scripts can omit `expected`, but then the API cannot detect changes made since the script last read the window.
 
 ### Repeating windows
 
@@ -326,6 +338,8 @@ Resend is the default provider. The sender must belong to your verified Resend d
 
 The subscriber cap counts pending and confirmed addresses together. Pending subscriptions and their confirmation links expire after 24 hours. Every signup answers “Check your inbox,” including an existing address or a full list. It does not reveal membership.
 
+If FlareWatch stops trying to deliver a confirmation through Resend or Cloudflare, the person can sign up again immediately. The pending signup still counts toward the subscriber cap, but a replacement uses the same slot. If the email arrived despite the error, its link works until the original 24 hours are up or the person requests a replacement, whichever comes first.
+
 Mail leaves from the hub's alarm, outside the check run. Incident emails go first. Confirmation emails share the daily cap, but they stop at half of it, so a burst of signups can't use up the mail kept for incidents. The counter resets at midnight UTC. A full cap delays the remaining mail until the next day, so a list larger than half the cap receives updates late. Resend's Free plan currently allows 100 emails a day and 3,000 a month. Keep the default cap below those limits and leave room for other mail sent by your Resend account.
 
 Resend retries use the saved message body and [idempotency key](https://resend.com/docs/dashboard/emails/idempotency-keys). Each batch reserves quota before it goes out. If the reply is lost, the alarm keeps that reservation and retries for up to 23 hours, just short of Resend's 24-hour limit. After that it logs `Expired ambiguous subscriber batch` and skips the batch. A definite quota refusal alone doesn't start that clock or reset one already running.
@@ -355,7 +369,7 @@ The equivalent JSON configuration is `"send_email": [{ "name": "SUBSCRIBER_EMAIL
 
 The [Workers API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/) accepts plain objects with `from`, `to`, `subject`, `text`, `html` and `headers`. It does not require the legacy `EmailMessage` from `cloudflare:email`. Each call allows up to 50 addresses across `to`, `cc` and `bcc`, with a 5 MiB message limit. Custom headers have a 16 KB total limit and a 2,048-byte limit per value. FlareWatch sends one message per recipient to keep addresses private.
 
-Cloudflare has no batch endpoint or idempotency key. The alarm checks consent and reserves quota for one message at a time. It saves progress only after Cloudflare accepts the message or the recipient has left. If Cloudflare accepts the message but the reply or progress write is lost, the alarm tries again. That recipient can get two copies. A retry uses another slot in the daily cap.
+Cloudflare has no batch endpoint or idempotency key. The alarm checks consent and reserves quota for one message at a time. After three unclassified send failures for the same recipient, FlareWatch logs the skip and moves on to the next address. The skipped recipient can miss that notice. Rate limits, daily limits and temporary service errors (`E_INTERNAL_SERVER_ERROR` and `E_EMAIL_SENDING_NOT_READY`) do not count toward the three failures. If Cloudflare accepts the message but the reply or progress write is lost, the alarm tries again. That recipient can get two copies. A retry uses another slot in the daily cap.
 
 Errors are `Error` objects with a `code`. FlareWatch retries `E_RATE_LIMIT_EXCEEDED` with backoff, and waits until the next UTC day on `E_DAILY_LIMIT_EXCEEDED`. It logs `E_SENDER_NOT_VERIFIED` and `E_SENDER_DOMAIN_NOT_AVAILABLE` as permanent failures and drops the affected outbox event. Fix the domain setup before accepting more subscriptions. These failures can lose queued mail. Cloudflare bounces and suppressions do not remove addresses from FlareWatch's list.
 

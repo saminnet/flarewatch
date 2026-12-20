@@ -3,6 +3,7 @@ import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { IconArrowLeft } from '@tabler/icons-react';
 import type { StatusView } from '@flarewatch/shared';
 import { MonitorDetail } from '@/components/monitor-card';
+import { StaleDataNotice } from '@/components/stale-data-notice';
 import { IncidentCard } from '@/components/history/incident-card';
 import { MaintenanceEventCard } from '@/components/history/maintenance-event-card';
 import { PAGE_CONTAINER_CLASSES, TIME_MS, UPTIME_DAYS } from '@/lib/constants';
@@ -44,12 +45,15 @@ function MonitorPage() {
   const operator = audience === 'operator';
   const { data: snapshot } = useSuspenseQuery(snapshotQuery(audience));
   const { monitors, state, maintenances } = snapshot;
-  const nowMs = useNow({ serverTime: Route.useLoaderData().loaderNowMs });
   const monitor = monitors.find((candidate) => candidate.id === monitorId);
-  const { data: latency } = useQuery({
-    ...latencyQuery(monitorId),
-    enabled: monitor !== undefined && drawsLatency(monitor),
+  const showsLatency = monitor !== undefined && drawsLatency(monitor);
+  const lastUpdate = state?.lastUpdate ?? 0;
+  const nowMs = useNow({
+    serverTime: Route.useLoaderData().loaderNowMs,
+    lastUpdate,
+    latencyMonitorId: showsLatency ? monitorId : undefined,
   });
+  const { data: latency } = useQuery({ ...latencyQuery(monitorId), enabled: showsLatency });
   if (!monitor) throw notFound();
 
   return (
@@ -62,6 +66,7 @@ function MonitorPage() {
         All monitors
       </Link>
 
+      <StaleDataNotice lastUpdate={lastUpdate} nowMs={nowMs} />
       {state ? (
         <MonitorDetail
           monitor={monitor}

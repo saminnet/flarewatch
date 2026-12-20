@@ -1,4 +1,4 @@
-import type { LatencySample, StatusView } from '@flarewatch/shared';
+import type { Incident, LatencySample, StatusView } from '@flarewatch/shared';
 import { formatPageDate } from './date';
 import { UPTIME_DAYS, UPTIME_THRESHOLDS } from './constants';
 
@@ -15,6 +15,20 @@ function hasMonitorData(monitorId: string, state: StatusView): boolean {
   const startedAt = state.monitors[monitorId]?.startedAt;
   if (!startedAt) return false;
   return nowSec - startedAt >= MIN_MONITOR_AGE_SECONDS;
+}
+
+// Older hubs could record overlapping incidents when a monitor was removed and restored.
+function downtimeWindows(incidents: Incident[], now: number) {
+  const windows: { start: number; end: number }[] = [];
+  for (const incident of [...incidents].sort((a, b) => (a.start[0] ?? 0) - (b.start[0] ?? 0))) {
+    const start = incident.start[0];
+    const end = Math.min(incident.end ?? now, now);
+    if (start === undefined || start >= end) continue;
+    const last = windows.at(-1);
+    if (last && start <= last.end) last.end = Math.max(last.end, end);
+    else windows.push({ start, end });
+  }
+  return windows;
 }
 
 export function calculateUptimePercent(monitorId: string, state: StatusView): number | null {
@@ -35,15 +49,8 @@ export function calculateUptimePercent(monitorId: string, state: StatusView): nu
 
   let totalDowntimeSec = 0;
 
-  for (const incident of incidents) {
-    const firstStart = incident.start[0];
-    if (firstStart === undefined) continue;
-    const incidentStartSec = Math.max(firstStart, windowStartSec);
-    const incidentEndSec = Math.min(incident.end ?? nowSec, nowSec);
-
-    if (incidentEndSec > incidentStartSec) {
-      totalDowntimeSec += incidentEndSec - incidentStartSec;
-    }
+  for (const { start, end } of downtimeWindows(incidents, nowSec)) {
+    totalDowntimeSec += Math.max(0, end - Math.max(start, windowStartSec));
   }
 
   const uptimePercent = ((totalTimeSec - totalDowntimeSec) / totalTimeSec) * 100;
@@ -145,6 +152,7 @@ export function generateDailyStatus(monitorId: string, state: StatusView): Daily
     return generateUnknownDays(now);
   }
 
+  const windows = downtimeWindows(incidents, nowSec);
   for (let i = UPTIME_DAYS - 1; i >= 0; i--) {
     const date = new Date(now);
     date.setUTCDate(date.getUTCDate() - i);
@@ -168,6 +176,10 @@ export function generateDailyStatus(monitorId: string, state: StatusView): Daily
     const effectiveDayEndMs = effectiveDayEndSec * 1000;
 
     let downtimeInDay = 0;
+    for (const { start, end } of windows) {
+      const overlap = Math.min(end, effectiveDayEndSec) - Math.max(start, effectiveDayStartSec);
+      if (overlap > 0) downtimeInDay += overlap * 1000;
+    }
     const dayIncidents: DayIncidentDetail[] = [];
 
     for (const incident of incidents) {
@@ -176,10 +188,6 @@ export function generateDailyStatus(monitorId: string, state: StatusView): Daily
       const incidentEnd = incident.end ?? nowSec;
 
       if (incidentEnd > effectiveDayStartSec && incidentStart < effectiveDayEndSec) {
-        const overlapStart = Math.max(incidentStart, effectiveDayStartSec);
-        const overlapEnd = Math.min(incidentEnd, effectiveDayEndSec);
-        downtimeInDay += (overlapEnd - overlapStart) * 1000;
-
         for (let j = 0; j < incident.error.length; j++) {
           const partStart = incident.start[j];
           if (partStart === undefined) continue;

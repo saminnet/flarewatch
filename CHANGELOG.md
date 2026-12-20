@@ -8,6 +8,23 @@ All notable changes to FlareWatch will be documented in this file.
 
 - Heartbeat monitors now accept a [cron schedule](docs/monitors.md#cron-schedules) and an optional time zone instead of a fixed interval. Existing `periodSeconds` schedules work as before. ([#140](https://github.com/saminnet/flarewatch/pull/140))
 
+### Fixed
+
+- Removing a monitor or switching it to a heartbeat clears its failure count. Restoring the check no longer lets old failures trigger an early alert or count the same downtime twice.
+- The status page counts overlapping downtime only once, even for incidents already in history. Each incident still appears in the details.
+- If a heartbeat fails or recovers while other checks are still running, history, alerts and callbacks use the ping time.
+- FlareWatch sends the recovery alert even if the next job starts before the next check. If it starts in the same second as the previous job's success ping, the status page shows it as running.
+- During a heartbeat outage, a check at the next deadline no longer records a miss one second early.
+- Switching a monitor to a heartbeat clears its old expiry warning, even before the first job finishes.
+- History and monitor details now refresh while the tab is visible. If the data is more than 5 minutes old, a warning shows when it was last updated.
+- History filters now wrap on narrow screens so you can select a monitor without scrolling sideways.
+- Filtering the dashboard and toggling a group no longer reopens groups hidden by the filter.
+- After three unclassified Cloudflare email failures for one recipient, FlareWatch logs the skip and continues with the next address.
+- If FlareWatch stops trying to deliver a confirmation through Resend or Cloudflare, you can sign up again right away. If the email arrived despite the error, its link works until you request a replacement or the original 24 hours expire.
+- Scheduled checks restore missing mail alarms. If one mail delivery attempt fails, a waiting alarm can still run.
+- Removing a monitor cancels its queued outage notice. If an outage ends while subscriptions are off or the monitor is private, turning notifications back on no longer sends the old outage notice.
+- If another operator changes or deletes a maintenance window while you have it open, saving or deleting it no longer overwrites their changes or restores the deleted window.
+
 ## 3.8.0 - 2026-12-19
 
 ### Added

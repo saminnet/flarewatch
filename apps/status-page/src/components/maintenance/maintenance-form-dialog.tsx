@@ -67,6 +67,7 @@ export function MaintenanceFormDialog({
     if (maintenance) {
       updateMutation.mutate({
         id: maintenance.id,
+        expected: maintenance.updatedAt,
         updates: toMaintenancePatch({ ...formData, start }),
       });
     } else {

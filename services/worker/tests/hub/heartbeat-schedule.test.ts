@@ -2,6 +2,42 @@ import { expect, it } from 'vite-plus/test';
 import { HEARTBEAT_RUN_HISTORY, type HeartbeatSignal } from '@flarewatch/shared';
 import { createCronHeartbeat, createHeartbeat } from '@flarewatch/shared/testing/monitors';
 import { applyPing, evaluateHeartbeat, withMisses } from '../../src/hub/heartbeat';
+import { createHub } from '../helpers/hub';
+
+it('keeps a new start in the same second as the previous success', () => {
+  const { hub } = createHub();
+  const job = createHeartbeat();
+  hub.ping(job, 'success', 1000);
+  hub.ping(job, 'start', 1000);
+  expect(hub.view().monitors[job.id]?.heartbeat?.status).toBe('running');
+});
+
+it('dates heartbeat changes at the ping when it arrives during a check run', () => {
+  const { hub } = createHub();
+  const monitor = createHeartbeat();
+  const policy = { gracePeriodSeconds: 0, skipIds: [], skipErrorChanges: false };
+  hub.ping(monitor, 'success', 1001);
+  hub.ping(monitor, 'fail', 1002);
+  const down = hub.record(1000, [{ monitor }], policy);
+  expect(down.alerts).toMatchObject([{ kind: 'down', incidentStartTime: 1002, at: 1002 }]);
+  expect(down.updates[0]?.checkedAt).toBe(1002);
+  hub.confirmAlerts(down.alerts.map((alert) => ({ ...alert, delivered: true })));
+  hub.ping(monitor, 'success', 1062);
+  const recovery = hub.record(1060, [{ monitor }], policy);
+  expect(recovery.alerts).toMatchObject([{ kind: 'recovered', at: 1062 }]);
+  expect(hub.view().monitors[monitor.id]?.incidents).toMatchObject([{ start: [1002], end: 1062 }]);
+});
+
+it('counts only elapsed deadlines during an outage', () => {
+  const { hub } = createHub();
+  const monitor = createHeartbeat({ periodSeconds: 60, graceSeconds: 10 });
+  hub.ping(monitor, 'success', 1000);
+  const misses = () => hub.view().monitors[monitor.id]?.heartbeat?.misses;
+  hub.record(1130, [{ monitor }]);
+  expect(misses()).toEqual([1070]);
+  hub.record(1131, [{ monitor }]);
+  expect(misses()).toEqual([1070, 1130]);
+});
 
 const utc = (iso: string) => Date.parse(iso) / 1000;
 const WEDNESDAY = '2026-12-09T10:00:00Z';
@@ -111,7 +147,7 @@ it('bounds the misses of a frequent schedule after a week down', () => {
   const now = deadline + WEEK;
   const { misses } = withMisses(monitor, { status: 'down', deadline }, undefined, now);
   expect(misses).toHaveLength(HEARTBEAT_RUN_HISTORY);
-  expect(misses?.slice(-1)).toEqual([now]);
+  expect(misses?.slice(-1)).toEqual([now - 5 * 60]);
 });
 
 it('keeps period misses aligned to the first deadline after a long outage', () => {
@@ -193,6 +229,9 @@ it('follows the Los Angeles wall clock across a spring-forward jump', () => {
 
   const down = { status: 'down' as const, deadline };
   expect(withMisses(monitor, down, undefined, utc('2026-03-09T09:40:00Z')).misses).toEqual([
+    deadline,
+  ]);
+  expect(withMisses(monitor, down, undefined, utc('2026-03-09T09:40:01Z')).misses).toEqual([
     utc('2026-03-08T10:10:00Z'),
     utc('2026-03-09T09:40:00Z'),
   ]);
@@ -215,8 +254,12 @@ it('records one miss on a Los Angeles fall-back day for a fixed-time job', () =>
     status: 'down',
     deadline,
   });
-  expect(
-    withMisses(monitor, { status: 'down', deadline }, undefined, utc('2026-11-02T09:40:00Z'))
-      .misses,
-  ).toEqual([utc('2026-11-01T08:40:00Z'), utc('2026-11-02T09:40:00Z')]);
+  const down = { status: 'down' as const, deadline };
+  expect(withMisses(monitor, down, undefined, utc('2026-11-02T09:40:00Z')).misses).toEqual([
+    deadline,
+  ]);
+  expect(withMisses(monitor, down, undefined, utc('2026-11-02T09:40:01Z')).misses).toEqual([
+    deadline,
+    utc('2026-11-02T09:40:00Z'),
+  ]);
 });

@@ -43,6 +43,7 @@ const WRITERS = {
   'incidents.reminders': ['hub/alerts.ts', 'hub/incidents.ts'],
   'incidents.reopened_at': ['hub/incidents.ts'],
   'incidents.starts': ['hub/incidents.ts'],
+  'incidents.subscriber_down_id': ['hub/subscribers.ts'],
   'incidents.subscriber_notified': ['hub/incidents.ts', 'hub/subscribers.ts'],
   'incidents.subscriber_recovered': ['hub/incidents.ts', 'hub/subscribers.ts'],
   'incidents.up_since': ['hub/incidents.ts'],

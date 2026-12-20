@@ -9,6 +9,7 @@ import { compareByStart } from '../maintenance';
 import type { Snapshot } from '../public-view';
 import { qk } from './keys';
 import { requestOk, reportError, type MutationCallbacks } from './request';
+import { SessionExpiredError } from './auth.mutations';
 
 const API_PATH = '/api/admin/maintenances';
 
@@ -64,15 +65,29 @@ export function useCreateMaintenance(callbacks?: MutationCallbacks<Maintenance>)
   });
 }
 
+function refreshOnError(queryClient: QueryClient, error: Error): void {
+  if (!(error instanceof SessionExpiredError)) {
+    void queryClient.invalidateQueries({ queryKey: qk.operatorSnapshot });
+  }
+}
+
 export function useUpdateMaintenance(callbacks?: MutationCallbacks<Maintenance>) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({ id, updates }: { id: string; updates: MaintenanceUpdatePatch }) => {
+    mutationFn: async ({
+      id,
+      expected,
+      updates,
+    }: {
+      id: string;
+      expected: number;
+      updates: MaintenanceUpdatePatch;
+    }) => {
       return requestMaintenance(API_PATH, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, updates }),
+        body: JSON.stringify({ id, expected, updates }),
       });
     },
     onSuccess: (result) => {
@@ -83,7 +98,10 @@ export function useUpdateMaintenance(callbacks?: MutationCallbacks<Maintenance>)
       );
       callbacks?.onSuccess?.(result);
     },
-    onError: (error) => reportError(queryClient, error, callbacks?.onError),
+    onError: (error) => {
+      refreshOnError(queryClient, error);
+      reportError(queryClient, error, callbacks?.onError);
+    },
   });
 }
 
@@ -91,11 +109,11 @@ export function useDeleteMaintenance(callbacks?: MutationCallbacks<string>) {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (id: string) => {
+    mutationFn: async ({ id, expected }: { id: string; expected: number }) => {
       await requestOk(API_PATH, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
+        body: JSON.stringify({ id, expected }),
       });
       return id;
     },
@@ -103,6 +121,9 @@ export function useDeleteMaintenance(callbacks?: MutationCallbacks<string>) {
       setMaintenances(queryClient, (current) => current.filter((m) => m.id !== id));
       callbacks?.onSuccess?.(id);
     },
-    onError: (error) => reportError(queryClient, error, callbacks?.onError),
+    onError: (error) => {
+      refreshOnError(queryClient, error);
+      reportError(queryClient, error, callbacks?.onError);
+    },
   });
 }

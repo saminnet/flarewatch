@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/empty-state';
 import { UptimeCalendar } from '@/components/uptime-calendar/uptime-calendar';
+import { StaleDataNotice } from '@/components/stale-data-notice';
 import { IncidentCard } from '@/components/history/incident-card';
 import { MaintenanceEventCard } from '@/components/history/maintenance-event-card';
 import { MaintenanceFormDialog } from '@/components/maintenance/maintenance-form-dialog';
@@ -47,7 +48,8 @@ export function HistoryPage() {
   const [editing, edit] = useReducer(dialogStep<Maintenance>, CLOSED_DIALOG);
   const [deleting, remove] = useReducer(dialogStep<Maintenance>, CLOSED_DIALOG);
   const { loaderNowMs } = historyRoute.useLoaderData();
-  const nowMs = useNow({ serverTime: loaderNowMs });
+  const lastUpdate = state?.lastUpdate ?? 0;
+  const nowMs = useNow({ serverTime: loaderNowMs, lastUpdate });
   const {
     month: selectedMonth,
     monitor: selectedMonitor,
@@ -109,6 +111,7 @@ export function HistoryPage() {
         )}
       </div>
 
+      <StaleDataNotice lastUpdate={lastUpdate} nowMs={nowMs} />
       {state && <UptimeCalendar monitors={monitors} state={state} selectedMonth={resolvedMonth} />}
 
       <ManageAnnouncements
@@ -118,7 +121,7 @@ export function HistoryPage() {
         monitors={monitors}
       />
 
-      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mbe-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
@@ -142,7 +145,7 @@ export function HistoryPage() {
           </Button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Select
             value={eventType ?? 'all'}
             onValueChange={(value) =>
@@ -154,7 +157,7 @@ export function HistoryPage() {
               })
             }
           >
-            <SelectTrigger className="w-44">
+            <SelectTrigger className="w-48 min-w-0 grow">
               <SelectValue>
                 {typeOptions.find((o) => o.value === (eventType ?? 'all'))?.label}
               </SelectValue>
@@ -176,7 +179,7 @@ export function HistoryPage() {
               })
             }
           >
-            <SelectTrigger className="min-w-56">
+            <SelectTrigger className="w-56 min-w-0 grow">
               <SelectValue>
                 {monitorOptions.find((o) => o.value === (selectedMonitor ?? ''))?.label ?? 'All'}
               </SelectValue>

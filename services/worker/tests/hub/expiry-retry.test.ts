@@ -1,4 +1,5 @@
 import { expect, it } from 'vite-plus/test';
+import { createHeartbeat } from '@flarewatch/shared/testing/monitors';
 import type { Alert } from '../../src/hub/alerts';
 import { createHub } from '../helpers/hub';
 import { rewindStatements } from '../helpers/schema-rewind';
@@ -29,6 +30,21 @@ function setup() {
   };
   return { hub, db, monitor, policy, record, confirm, advance };
 }
+
+it.each(['pending', 'running'] as const)('drops a check warning when the job is %s', (phase) => {
+  const { hub, policy, record, confirm } = setup();
+  confirm(record(), false, true);
+  expect(hub.view().monitors.api?.warning).toBe('Expires soon');
+  const monitor = createHeartbeat({ id: 'api' });
+  if (phase === 'running') {
+    hub.ping(monitor, 'start', 1001);
+    expect(hub.view().monitors.api?.warning).toBeUndefined();
+  }
+
+  expect(hub.record(1002, [{ monitor }], policy).alerts).toEqual([]);
+  expect(hub.view().monitors.api?.status).toBe(phase);
+  expect(hub.view().monitors.api?.warning).toBeUndefined();
+});
 
 it('retries a refused warning at r+60 and each second refusal starts a new wait', () => {
   const { record, confirm, advance } = setup();
