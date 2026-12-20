@@ -123,54 +123,69 @@ export async function editAnnouncement(
 }
 
 export async function saveAnnouncement(announcement: Announcement): Promise<void> {
-  return putRecord(
-    'announcements',
-    announcement.id,
-    { ...announcement, updates: undefined },
-    AnnouncementRefused,
+  const response = await callMonitorWorker(
+    `/announcements/${encodeURIComponent(announcement.id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ ...announcement, updates: undefined }),
+    },
   );
-}
-
-/** The hub turned a window down, for a reason the operator can act on. */
-export class MaintenanceRefused extends Error {}
-
-export async function saveMaintenance(maintenance: Maintenance): Promise<void> {
-  return putRecord('maintenances', maintenance.id, maintenance, MaintenanceRefused);
-}
-
-async function putRecord(
-  kind: 'maintenances' | 'announcements',
-  id: string,
-  record: unknown,
-  Refused: new (message: string) => Error,
-): Promise<void> {
-  const response = await callMonitorWorker(`/${kind}/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: JSON.stringify(record),
-  });
   if (response.status === 400) {
-    const body: unknown = await response.json().catch(() => null);
-    if (isJsonObject(body) && typeof body.error === 'string') {
-      throw new Refused(body.error);
-    }
+    const message = await refusalMessage(response);
+    if (message !== null) throw new AnnouncementRefused(message);
   }
-  if (!response.ok) throw new Error(`Saving ${kind.slice(0, -1)} answered ${response.status}`);
+  if (!response.ok) throw new Error(`Saving announcement answered ${response.status}`);
 }
 
-export async function deleteMaintenance(id: string): Promise<boolean> {
-  return deleteRecord('maintenances', id);
+export class MaintenanceRefused extends Error {
+  constructor(
+    message: string,
+    readonly status: 400 | 404 | 409,
+  ) {
+    super(message);
+  }
+}
+
+export async function saveMaintenance(maintenance: Maintenance, expected?: number): Promise<void> {
+  await writeMaintenance(maintenance.id, 'PUT', expected, JSON.stringify(maintenance));
+}
+
+async function refusalMessage(response: Response): Promise<string | null> {
+  const body: unknown = await response.json().catch(() => null);
+  return isJsonObject(body) && typeof body.error === 'string' ? body.error : null;
+}
+
+export async function deleteMaintenance(id: string, expected: number): Promise<void> {
+  await writeMaintenance(id, 'DELETE', expected);
+}
+
+async function writeMaintenance(
+  id: string,
+  method: 'PUT' | 'DELETE',
+  expected?: number,
+  body?: string,
+): Promise<void> {
+  const response = await callMonitorWorker(`/maintenances/${encodeURIComponent(id)}`, {
+    method,
+    headers:
+      expected === undefined ? undefined : { 'X-FlareWatch-Maintenance-Version': String(expected) },
+    body,
+  });
+  const { status } = response;
+  if (status === 404) throw new MaintenanceRefused('Maintenance not found', status);
+  if (status === 400 || status === 409) {
+    const message = await refusalMessage(response);
+    if (message !== null) throw new MaintenanceRefused(message, status);
+  }
+  if (!response.ok) throw new Error(`Maintenance ${method} answered ${status}`);
 }
 
 export async function deleteAnnouncement(id: string): Promise<boolean> {
-  return deleteRecord('announcements', id);
-}
-
-async function deleteRecord(kind: 'maintenances' | 'announcements', id: string): Promise<boolean> {
-  const response = await callMonitorWorker(`/${kind}/${encodeURIComponent(id)}`, {
+  const response = await callMonitorWorker(`/announcements/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
   if (response.status === 404) return false;
-  if (!response.ok) throw new Error(`Deleting ${kind.slice(0, -1)} answered ${response.status}`);
+  if (!response.ok) throw new Error(`Deleting announcement answered ${response.status}`);
   return true;
 }
 

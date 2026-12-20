@@ -876,30 +876,48 @@ export class MonitorHub extends DurableObject<Env> {
     ).sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
   }
 
-  /** False, and nothing stored, when the id is new and the hub already holds MAX_MAINTENANCES. */
-  putMaintenance(maintenance: Maintenance): boolean {
-    this.revision = crypto.randomUUID();
-    const [existing] = this.sql.exec('SELECT 1 FROM maintenances WHERE id = ?', maintenance.id);
-    if (!existing) {
-      const [row] = this.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM maintenances');
-      if ((row?.count ?? 0) >= MAX_MAINTENANCES) return false;
-    }
+  putMaintenance(maintenance: Maintenance): 204 | 400 | 409 {
+    if (this.hasMaintenance(maintenance.id)) return 409;
+    const [row] = this.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM maintenances');
+    if ((row?.count ?? 0) >= MAX_MAINTENANCES) return 400;
     this.sql.exec(
-      `INSERT INTO maintenances (id, data) VALUES (?, ?)
-       ON CONFLICT (id) DO UPDATE SET data = excluded.data`,
+      'INSERT INTO maintenances (id, data) VALUES (?, ?)',
       maintenance.id,
       JSON.stringify(maintenance),
     );
-    return true;
+    this.revision = crypto.randomUUID();
+    return 204;
   }
 
-  deleteMaintenance(id: string): boolean {
-    this.revision = crypto.randomUUID();
-    const [row] = this.sql.exec<{ id: string }>(
-      'DELETE FROM maintenances WHERE id = ? RETURNING id',
-      id,
+  editMaintenance(maintenance: Maintenance, expected: number): 204 | 404 | 409 {
+    const [row] = this.sql.exec(
+      `UPDATE maintenances
+       SET data = json_set(?, '$.createdAt', json_extract(data, '$.createdAt'))
+       WHERE id = ? AND json_extract(data, '$.updatedAt') = ? RETURNING id`,
+      JSON.stringify({ ...maintenance, updatedAt: Math.max(maintenance.updatedAt, expected + 1) }),
+      maintenance.id,
+      expected,
     );
-    return row !== undefined;
+    if (!row) return this.hasMaintenance(maintenance.id) ? 409 : 404;
+    this.revision = crypto.randomUUID();
+    return 204;
+  }
+
+  deleteMaintenance(id: string, expected?: number): 204 | 404 | 409 {
+    const [row] = this.sql.exec(
+      `DELETE FROM maintenances WHERE id = ?
+       AND (? IS NULL OR json_extract(data, '$.updatedAt') = ?) RETURNING id`,
+      id,
+      expected ?? null,
+      expected ?? null,
+    );
+    if (!row) return this.hasMaintenance(id) ? 409 : 404;
+    this.revision = crypto.randomUUID();
+    return 204;
+  }
+
+  private hasMaintenance(id: string): boolean {
+    return this.sql.exec('SELECT 1 FROM maintenances WHERE id = ?', id).length !== 0;
   }
 
   announcements(): Announcement[] {

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -45,10 +46,11 @@ interface MaintenanceFormDialogProps {
 
 export function MaintenanceFormDialog({
   open,
-  maintenance,
+  maintenance: target,
   monitors,
   onClose,
 }: MaintenanceFormDialogProps) {
+  const [maintenance] = useState(target);
   const { formData, updateField, toggleMonitor, toggleWeekday, error, isValid } =
     useMaintenanceForm(maintenance);
 
@@ -67,6 +69,7 @@ export function MaintenanceFormDialog({
     if (maintenance) {
       updateMutation.mutate({
         id: maintenance.id,
+        expected: maintenance.updatedAt,
         updates: toMaintenancePatch({ ...formData, start }),
       });
     } else {

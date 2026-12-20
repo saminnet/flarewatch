@@ -66,6 +66,7 @@ function AdminList({
           if (edit) {
             update.mutate({
               id: saved.id,
+              expected: saved.updatedAt,
               updates: {
                 title: null,
                 body: saved.body,
@@ -75,7 +76,7 @@ function AdminList({
                 color: null,
               },
             });
-          } else if (remove) deleteWindow.mutate(saved.id);
+          } else if (remove) deleteWindow.mutate({ id: saved.id, expected: saved.updatedAt });
           else create.mutate({ body: saved.body, start: saved.start });
         }}
       >
@@ -111,6 +112,7 @@ function ExpiredEditor() {
         onClick={() =>
           update.mutate({
             id: 'x',
+            expected: 0,
             updates: {
               title: null,
               body: 'x',
