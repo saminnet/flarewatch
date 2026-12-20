@@ -16,7 +16,8 @@ All notable changes to FlareWatch will be documented in this file.
 - FlareWatch sends the recovery alert even if the next job starts before the next check. If it starts in the same second as the previous job's success ping, the status page shows it as running.
 - During a heartbeat outage, a check at the next deadline no longer records a miss one second early.
 - Switching a monitor to a heartbeat clears its old expiry warning, even before the first job finishes.
-- History and monitor details now refresh while the tab is visible and warn you when the last update is more than 5 minutes old.
+- History and monitor details now refresh while the tab is visible. If the data is more than 5 minutes old, a warning shows when it was last updated.
+- History filters now wrap on narrow screens so you can select a monitor without scrolling sideways.
 - Filtering the dashboard and toggling a group no longer reopens groups hidden by the filter.
 - After three unclassified Cloudflare email failures for one recipient, FlareWatch logs the skip and continues with the next address.
 - If FlareWatch stops trying to deliver a confirmation through Resend or Cloudflare, you can sign up again right away. If the email arrived despite the error, its link works until you request a replacement or the original 24 hours expire.

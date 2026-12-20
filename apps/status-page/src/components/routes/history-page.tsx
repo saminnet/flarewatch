@@ -121,7 +121,7 @@ export function HistoryPage() {
         monitors={monitors}
       />
 
-      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mbe-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
@@ -145,7 +145,7 @@ export function HistoryPage() {
           </Button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Select
             value={eventType ?? 'all'}
             onValueChange={(value) =>
@@ -157,7 +157,7 @@ export function HistoryPage() {
               })
             }
           >
-            <SelectTrigger className="w-44">
+            <SelectTrigger className="w-48 min-w-0 grow">
               <SelectValue>
                 {typeOptions.find((o) => o.value === (eventType ?? 'all'))?.label}
               </SelectValue>
@@ -179,7 +179,7 @@ export function HistoryPage() {
               })
             }
           >
-            <SelectTrigger className="min-w-56">
+            <SelectTrigger className="w-56 min-w-0 grow">
               <SelectValue>
                 {monitorOptions.find((o) => o.value === (selectedMonitor ?? ''))?.label ?? 'All'}
               </SelectValue>

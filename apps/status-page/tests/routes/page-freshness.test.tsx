@@ -176,7 +176,7 @@ it.each([historyUrl, monitorUrl])(
     try {
       expect(screen.queryByText(/Data is stale/)).toBeNull();
       await advance(1_100);
-      expect(screen.getByText(/Data is stale/)).toBeTruthy();
+      expect(screen.getByText(/Data is stale/).textContent).toContain('Mar 10, 11:55 UTC');
       expect(requests).toEqual(['theme']);
       await advance(12_000);
       expect(screen.getByText(/Data is stale/)).toBeTruthy();
