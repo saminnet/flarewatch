@@ -44,12 +44,14 @@ function MonitorPage() {
   const operator = audience === 'operator';
   const { data: snapshot } = useSuspenseQuery(snapshotQuery(audience));
   const { monitors, state, maintenances } = snapshot;
-  const nowMs = useNow({ serverTime: Route.useLoaderData().loaderNowMs });
   const monitor = monitors.find((candidate) => candidate.id === monitorId);
-  const { data: latency } = useQuery({
-    ...latencyQuery(monitorId),
-    enabled: monitor !== undefined && drawsLatency(monitor),
+  const showsLatency = monitor !== undefined && drawsLatency(monitor);
+  const nowMs = useNow({
+    serverTime: Route.useLoaderData().loaderNowMs,
+    lastUpdate: state?.lastUpdate ?? 0,
+    latencyMonitorId: showsLatency ? monitorId : undefined,
   });
+  const { data: latency } = useQuery({ ...latencyQuery(monitorId), enabled: showsLatency });
   if (!monitor) throw notFound();
 
   return (

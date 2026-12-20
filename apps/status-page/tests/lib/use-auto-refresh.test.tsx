@@ -3,9 +3,10 @@
 import { expect, it, vi } from 'vite-plus/test';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
-import { act } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import { useAutoRefresh } from '@/lib/hooks/use-auto-refresh';
-import { withProviders } from '../helpers/render';
+import { useNow } from '@/lib/hooks/use-now';
+import { renderWithProviders, withProviders } from '../helpers/render';
 
 function Probe() {
   const { isHydrated, ...display } = useAutoRefresh({ lastUpdate: 900 });
@@ -34,4 +35,20 @@ it('uses lastUpdate only before hydration on server and client', async () => {
   } finally {
     act(() => root.unmount());
   }
+});
+
+it('advances the page clock when the first tick after a timer delay arrives', async () => {
+  vi.useFakeTimers();
+  const start = 1_800_000_000_123;
+  vi.setSystemTime(start);
+  function PageClock() {
+    return <output>{useNow({ serverTime: start, lastUpdate: start / 1000 })}</output>;
+  }
+
+  renderWithProviders(<PageClock />);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(screen.getByRole('status').textContent).toBe(String(start));
+  vi.setSystemTime(start + 300_001);
+  await act(() => vi.advanceTimersByTimeAsync(999));
+  expect(screen.getByRole('status').textContent).toBe(String(start + 301_000));
 });

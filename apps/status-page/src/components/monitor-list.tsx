@@ -179,7 +179,11 @@ export function MonitorList({
             value={openGroupKeys}
             onValueChange={(value) => {
               const open = new Set(value.filter((v): v is string => typeof v === 'string'));
-              const nextCollapsed = activeGroupKeys.filter((key) => !open.has(key));
+              const active = new Set(activeGroupKeys);
+              const nextCollapsed = [
+                ...collapsedGroups.filter((key) => !active.has(key)),
+                ...activeGroupKeys.filter((key) => !open.has(key)),
+              ];
               setCollapsedGroups(nextCollapsed);
               const next = { collapsedGroups: nextCollapsed };
               queryClient.setQueryData(qk.uiPrefs, next);

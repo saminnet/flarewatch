@@ -47,7 +47,7 @@ export function HistoryPage() {
   const [editing, edit] = useReducer(dialogStep<Maintenance>, CLOSED_DIALOG);
   const [deleting, remove] = useReducer(dialogStep<Maintenance>, CLOSED_DIALOG);
   const { loaderNowMs } = historyRoute.useLoaderData();
-  const nowMs = useNow({ serverTime: loaderNowMs });
+  const nowMs = useNow({ serverTime: loaderNowMs, lastUpdate: state?.lastUpdate ?? 0 });
   const {
     month: selectedMonth,
     monitor: selectedMonitor,

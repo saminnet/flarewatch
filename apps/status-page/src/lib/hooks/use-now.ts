@@ -1,23 +1,19 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { useRefreshTimer } from './use-auto-refresh';
 import { useHydrated } from './use-hydrated';
 
 interface UseNowOptions {
   serverTime: number;
+  lastUpdate?: number;
+  latencyMonitorId?: string;
 }
 
 /** Returns `serverTime` until hydration completes to avoid an SSR mismatch, then live time. */
-export function useNow({ serverTime }: UseNowOptions): number {
+export function useNow({ serverTime, lastUpdate, latencyMonitorId }: UseNowOptions): number {
   const isHydrated = useHydrated();
   const [clientTime, setClientTime] = useState(serverTime);
 
-  useEffect(() => {
-    const initialTick = setTimeout(() => setClientTime(Date.now()), 0);
-    const id = setInterval(() => setClientTime(Date.now()), 60_000);
-    return () => {
-      clearTimeout(initialTick);
-      clearInterval(id);
-    };
-  }, []);
+  useRefreshTimer({ lastUpdate, latencyMonitorId, onClockTick: setClientTime });
 
   return isHydrated ? clientTime : serverTime;
 }

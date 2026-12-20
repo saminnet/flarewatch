@@ -548,7 +548,7 @@ describe('location cache', () => {
     fetch.mockRejectedValueOnce(new Error('Hub unavailable'));
     stubMonitorWorker(fetch);
     const snapshots = await isolate();
-    expect(await latency(snapshots.readMonitorLatency, 'published')).toEqual([]);
+    expect(await latency(snapshots.readMonitorLatency, 'published')).toBeNull();
     expect(await latency(snapshots.readMonitorLatency, 'published')).toEqual(samples);
     vi.setSystemTime(NOW + 29_999);
     expect(await latency(snapshots.readMonitorLatency, 'published')).toEqual(samples);

@@ -45,7 +45,3 @@ export function stepRefresh(state: RefreshState, event: RefreshEvent): RefreshTr
     }
   }
 }
-
-export function refreshReducer(state: RefreshState, event: RefreshEvent): RefreshState {
-  return stepRefresh(state, event).state;
-}

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
-import { screen } from '@testing-library/react';
-import { describe, expect, it } from 'vite-plus/test';
+import { useState } from 'react';
+import { fireEvent, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import * as prefs from '@/lib/ui-prefs-server';
 import type { AdminMonitor } from '@/lib/public-view';
 import { renderWithProviders } from '../helpers/render';
 import type { StatusView } from '@flarewatch/shared';
@@ -16,6 +18,46 @@ const heartbeatMonitors: AdminMonitor[] = [
 ];
 
 describe('MonitorList', () => {
+  it('keeps both group preferences after filtering, toggling, and reloading', () => {
+    let cookie: string | undefined;
+    vi.spyOn(prefs, 'setUiPrefsServerFn').mockImplementation(async (options) => {
+      cookie = JSON.stringify(prefs.validateUiPrefs(options?.data));
+    });
+    const monitors: AdminMonitor[] = [
+      { id: 'api', name: 'API', method: 'GET' },
+      ...heartbeatMonitors,
+    ];
+    function Page() {
+      const [kind, setKind] = useState<'web' | 'jobs'>();
+      return (
+        <MonitorList
+          monitors={monitors}
+          state={state}
+          maintenances={[]}
+          nowMs={0}
+          groups={{ Checks: ['api'], Tasks: ['job_a', 'job_b'] }}
+          uiPrefs={prefs.parseUiPrefsCookie(cookie)}
+          kind={kind}
+          onKindChange={setKind}
+        />
+      );
+    }
+
+    const group = (name: string) => screen.getByRole('button', { name: `Toggle ${name}` });
+    const { unmount } = renderWithProviders(<Page />);
+    fireEvent.click(group('Checks (1 monitor)'));
+    fireEvent.click(screen.getByRole('button', { name: 'Scheduled jobs' }));
+    expect(screen.queryByRole('button', { name: /^Toggle Checks/ })).toBeNull();
+    fireEvent.click(group('Tasks (2 jobs)'));
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(group('Checks (1 monitor)').getAttribute('aria-expanded')).toBe('false');
+    expect(group('Tasks (2 jobs)').getAttribute('aria-expanded')).toBe('false');
+
+    unmount();
+    renderWithProviders(<Page />);
+    expect(group('Checks (1 monitor)').getAttribute('aria-expanded')).toBe('false');
+    expect(group('Tasks (2 jobs)').getAttribute('aria-expanded')).toBe('false');
+  });
   it('renders every card when the page has only heartbeats and no groups', () => {
     renderWithProviders(
       <MonitorList monitors={heartbeatMonitors} state={state} maintenances={[]} nowMs={0} />,
