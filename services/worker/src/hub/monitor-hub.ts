@@ -269,7 +269,9 @@ export class MonitorHub extends DurableObject<Env> {
           const heartbeat = JSON.stringify(
             withMisses(record.monitor, evaluation.heartbeat, stored?.misses, checkedAt),
           );
-          if (heartbeat !== row?.heartbeat) this.writeHeartbeat(monitor.id, heartbeat);
+          if (heartbeat !== row?.heartbeat || row.warning)
+            this.writeHeartbeat(monitor.id, heartbeat);
+          warnings.delete(monitor.id);
         }
 
         const update = this.applyResult(monitor, result, row, open, checkedAt, warnings);
@@ -587,7 +589,7 @@ export class MonitorHub extends DurableObject<Env> {
       }
     }
     const warningJson = warning ? JSON.stringify(warning) : null;
-    if (warningJson !== (row?.warning ?? null))
+    if (monitor.method !== 'HEARTBEAT' && warningJson !== (row?.warning ?? null))
       this.sql.exec('UPDATE monitors SET warning = ? WHERE id = ?', warningJson, monitor.id);
     warnings.set(monitor.id, warning);
     const streak = this.updateStreak(monitor.id, row, {
@@ -764,7 +766,7 @@ export class MonitorHub extends DurableObject<Env> {
   private writeHeartbeat(monitorId: string, heartbeat: string): void {
     this.sql.exec(
       `INSERT INTO monitors (id, heartbeat) VALUES (?, ?)
-       ON CONFLICT (id) DO UPDATE SET heartbeat = excluded.heartbeat`,
+       ON CONFLICT (id) DO UPDATE SET heartbeat = excluded.heartbeat, warning = NULL`,
       monitorId,
       heartbeat,
     );

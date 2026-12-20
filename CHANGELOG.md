@@ -15,6 +15,7 @@ All notable changes to FlareWatch will be documented in this file.
 - If a heartbeat fails or recovers while other checks are still running, history, alerts and callbacks use the ping time.
 - FlareWatch sends the recovery alert even if the next job starts before the next check. If it starts in the same second as the previous job's success ping, the status page shows it as running.
 - During a heartbeat outage, a check at the next deadline no longer records a miss one second early.
+- Switching a monitor to a heartbeat clears its old expiry warning, even before the first job finishes.
 
 ## 3.8.0 - 2026-12-19
 

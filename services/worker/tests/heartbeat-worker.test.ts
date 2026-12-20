@@ -129,6 +129,37 @@ describe('heartbeat scheduled checks', () => {
     delete workerConfigMock.callbacks;
   });
 
+  it('drops the old expiry warning when a scheduled check becomes a heartbeat', async () => {
+    const job = createHeartbeatJob();
+    const env = jobEnv(job);
+    await scheduledRun(env, {
+      staticConfig: {
+        monitors: [
+          {
+            id: heartbeat.id,
+            name: heartbeat.name,
+            method: 'GET',
+            target: 'https://backup.example.com',
+          },
+        ],
+      },
+      checkMonitor: async () => ({
+        location: 'HEL',
+        result: {
+          ok: true,
+          latency: 10,
+          warning: { text: 'Certificate expires soon', expiryDate: NOW + 86400 },
+        },
+      }),
+    });
+    expect(job.monitor()?.warning).toBe('Certificate expires soon');
+
+    setNow(NOW + 60);
+    expect(await runWithWebhookCapture(env)).toEqual(new Map());
+    expect(job.monitor()?.status).toBe('pending');
+    expect(job.monitor()?.warning).toBeUndefined();
+  });
+
   it.each([0, 1])(
     'recovers once when the next job starts %i seconds after success',
     async (gap) => {
