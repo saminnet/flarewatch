@@ -5,7 +5,8 @@ import {
 import { subscriberMail } from '../src/notifications/subscriber-mail';
 import * as z from 'zod/mini';
 import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
-import { createHub } from './helpers/hub';
+import { handleSubscriberRequest } from '../src/subscriber-routes';
+import { createHub, hubNamespace } from './helpers/hub';
 import { check, down, up } from './helpers/check-records';
 
 const T = 1_736_942_400;
@@ -124,6 +125,87 @@ function captureMail(afterSend?: (index: number) => void) {
 }
 
 describe('subscriber outbox action sequences', () => {
+  it.each([
+    ['E_SENDER_NOT_VERIFIED', 1],
+    ['E_SENDER_DOMAIN_NOT_AVAILABLE', 1],
+    ['E_FIXTURE_UNKNOWN', 3],
+  ] as const)('accepts only the retry email link after %s', async (code, failures) => {
+    const mail: string[] = [];
+    const { hub, env, page, settle } = subscriberAlarmFixture(async ({ text }) => {
+      mail.push(text);
+      if (mail.length <= failures) throw Object.assign(new Error('refused'), { code });
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.setSystemTime(T * 1000);
+    page.subscribers.dailySendCap = 8;
+    hub.record(T, [check('api', up())], policy, true, page);
+    const post = (path: string, body: string | null = null) =>
+      handleSubscriberRequest(
+        new Request('https://internal/subscribers' + path, { method: 'POST', body }),
+        { ...env, MONITOR_HUB: hubNamespace(hub) },
+        page,
+      );
+    const signup = () => post('', JSON.stringify({ email: 'retry@example.com' }));
+    expect((await signup()).status).toBe(200);
+    await settle();
+    for (const delay of [0, 30, 90].slice(0, failures)) {
+      vi.setSystemTime((T + delay) * 1000);
+      await hub.alarm();
+    }
+    expect(mail).toHaveLength(failures);
+    expect((await signup()).status).toBe(200);
+    await settle();
+    await hub.alarm();
+    expect(mail).toHaveLength(failures + 1);
+    const confirm = (text: string) => {
+      const link = text.split(/\s+/).find((word) => word.includes('/subscribe/confirm?'));
+      return post('/confirm' + new URL(link!).search);
+    };
+    expect((await confirm(mail[0]!)).status).toBe(400);
+    expect((await confirm(mail[failures]!)).status).toBe(200);
+    expect(hub.subscriberCount()).toBe(1);
+  });
+
+  it.each(['pending', 'confirmed', 'replaced'])(
+    'handles a dropped confirmation when the original signup is %s',
+    async (signup) => {
+      const email = 'retry@example.com';
+      let attempts = 0;
+      const { hub, db, page, settle } = subscriberAlarmFixture(async () => {
+        attempts++;
+        if (attempts === 3) {
+          if (signup === 'confirmed') hub.confirmSubscriber(email, '1', T + 90);
+          if (signup === 'replaced') {
+            hub.unsubscribe(email);
+            hub.subscribe(email, T + 90);
+          }
+        }
+        if (attempts <= 3) throw new Error('recipient refused');
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      page.subscribers.dailySendCap = 8;
+      hub.record(T, [check('api', up())], policy, true, page);
+      hub.subscribe(email, T);
+      await settle();
+      for (const delay of [0, 30, 90]) {
+        vi.setSystemTime((T + delay) * 1000);
+        await hub.alarm();
+      }
+      expect(hub.subscribe(email, T + 90)).toBe(signup === 'pending');
+      if (signup === 'confirmed') {
+        expect(hub.subscriberCount()).toBe(1);
+        expect(attempts).toBe(3);
+      } else {
+        await settle();
+        await hub.alarm();
+        expect(attempts).toBe(4);
+        expect(hub.confirmSubscriber(email, '1', T + 91)).toBe(false);
+        expect(hub.confirmSubscriber(email, '2', T + 91)).toBe(true);
+      }
+      expect(outbox(db)).toEqual([]);
+    },
+  );
+
   it('refuses the first address repeatedly but delivers to the second recipient and the next row', async () => {
     const attempted: string[] = [];
     const { hub, db, env, page, settle } = subscriberAlarmFixture(async ({ to }) => {

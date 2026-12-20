@@ -439,17 +439,17 @@ export async function drainSubscribers(
                 console.error('Subscriber send failed', { event: row.id, cause: String(error) });
                 return;
               }
+              releaseFailedSignup(sql, row, batch.lastId);
+              console.error('Subscriber recipient skipped after repeated refusals', {
+                event: row.id,
+                batch: state.batchIndex,
+                recipient: batch.sent,
+              });
             }
           }
           const advanced = stepOutbox(state, { type: 'advance recipient' });
           const receipt = { id: row.id, batch: state.batchIndex, sent: advanced.batch!.sent };
           setMeta(sql, cursorKey, JSON.stringify(receipt));
-          if ((state.batch?.refusals ?? 0) >= MAX_CLOUDFLARE_REFUSALS)
-            console.error('Subscriber recipient skipped after repeated refusals', {
-              event: row.id,
-              batch: state.batchIndex,
-              recipient: batch.sent,
-            });
           state = advanced;
           batch = state.batch!;
           if (!current()) return;
@@ -538,6 +538,7 @@ export async function drainSubscribers(
       )
         setMeta(sql, 'subscriber_sends', JSON.stringify({ day, count: spent }));
       if (error instanceof PermanentSubscriberError) {
+        releaseFailedSignup(sql, row, batch.lastId);
         writeOutbox(sql, row.id, stepOutbox(state, { type: 'row finished' }));
         console.error('Permanent subscriber send failure', { event: row.id, cause: String(error) });
         continue;
@@ -550,6 +551,11 @@ export async function drainSubscribers(
     }
   }
   await storage.setAlarm((clock() + 30) * 1000);
+}
+
+function releaseFailedSignup(sql: Sql, row: OutboxRow, subscriberId: number): void {
+  if (row.kind === 'confirm')
+    sql.exec("DELETE FROM subscribers WHERE id = ? AND state = 'pending'", subscriberId);
 }
 
 const quotaSchema = z.object({

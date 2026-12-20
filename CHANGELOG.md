@@ -18,7 +18,7 @@ All notable changes to FlareWatch will be documented in this file.
 - Switching a monitor to a heartbeat clears its old expiry warning, even before the first job finishes.
 - History and monitor details now refresh while the tab is visible. You no longer need to reload the page to see new incidents.
 - Filtering the dashboard and toggling a group no longer reopens groups hidden by the filter.
-- After three unclassified Cloudflare email failures for one recipient, FlareWatch logs the skip and continues with the next address.
+- After three unclassified Cloudflare email failures for one recipient, FlareWatch logs the skip and continues with the next address. If it drops a confirmation email after these failures or a permanent sender error, you can sign up again right away.
 - Scheduled checks restore missing mail alarms. If an outage ends while subscriptions are off or the monitor is private, turning notifications back on no longer sends the old outage notice.
 - If another operator changes or deletes a maintenance window while you have it open, saving or deleting it no longer overwrites their changes or restores the deleted window.
 

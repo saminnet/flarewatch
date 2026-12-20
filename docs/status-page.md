@@ -63,6 +63,18 @@ Sign in and open History to plan a maintenance window: a description, a start, a
 
 Scripts can manage windows through `/api/admin/maintenances` (`GET`, `POST`, `PUT`, `DELETE`) with the same username and password in a Basic `Authorization` header. Each such call counts against the sign-in limit of 5 per minute per IP, like password attempts and provider sign-ins.
 
+To avoid overwriting someone else's changes, read the window with `GET` and save its numeric `updatedAt`. Send that value as `expected` alongside `id` in the JSON body of `PUT` or `DELETE`. For example:
+
+```json
+{
+  "id": "window-id",
+  "expected": 1797760800000,
+  "updates": { "body": "Replacing the backup server" }
+}
+```
+
+For `DELETE`, omit `updates`. If the window changed, the API returns `409` without writing. Read the window again and review the changes before retrying. A `404` means the window no longer exists. Older scripts can omit `expected`, but then the API cannot detect changes made since the script last read the window.
+
 ### Repeating windows
 
 A window can repeat every day, week or month. Its start and end set the first run and how long each run lasts, up to 24 hours. Every run starts at the same clock time as the first, in the window's time zone. In the form, pick a **Repeat** option. Its date pickers are in UTC, so pick the UTC time of the first run. Scripts send a `repeat` object.
@@ -355,7 +367,7 @@ The equivalent JSON configuration is `"send_email": [{ "name": "SUBSCRIBER_EMAIL
 
 The [Workers API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/) accepts plain objects with `from`, `to`, `subject`, `text`, `html` and `headers`. It does not require the legacy `EmailMessage` from `cloudflare:email`. Each call allows up to 50 addresses across `to`, `cc` and `bcc`, with a 5 MiB message limit. Custom headers have a 16 KB total limit and a 2,048-byte limit per value. FlareWatch sends one message per recipient to keep addresses private.
 
-Cloudflare has no batch endpoint or idempotency key. The alarm checks consent and reserves quota for one message at a time. After three unclassified send failures for the same recipient, FlareWatch logs the skip and moves on to the next address. The skipped recipient can miss that notice. Rate limits, daily limits and temporary service errors (`E_INTERNAL_SERVER_ERROR` and `E_EMAIL_SENDING_NOT_READY`) do not count toward the three failures. If Cloudflare accepts the message but the reply or progress write is lost, the alarm tries again. That recipient can get two copies. A retry uses another slot in the daily cap.
+Cloudflare has no batch endpoint or idempotency key. The alarm checks consent and reserves quota for one message at a time. After three unclassified send failures for the same recipient, FlareWatch logs the skip and moves on to the next address. The skipped recipient can miss that notice. If FlareWatch drops a confirmation after three failures or a permanent sender error, the old link expires immediately. The person can sign up again without waiting 24 hours. Daily sending limits still apply. Rate limits, daily limits and temporary service errors (`E_INTERNAL_SERVER_ERROR` and `E_EMAIL_SENDING_NOT_READY`) do not count toward the three failures. If Cloudflare accepts the message but the reply or progress write is lost, the alarm tries again. That recipient can get two copies. A retry uses another slot in the daily cap.
 
 Errors are `Error` objects with a `code`. FlareWatch retries `E_RATE_LIMIT_EXCEEDED` with backoff, and waits until the next UTC day on `E_DAILY_LIMIT_EXCEEDED`. It logs `E_SENDER_NOT_VERIFIED` and `E_SENDER_DOMAIN_NOT_AVAILABLE` as permanent failures and drops the affected outbox event. Fix the domain setup before accepting more subscriptions. These failures can lose queued mail. Cloudflare bounces and suppressions do not remove addresses from FlareWatch's list.
 
