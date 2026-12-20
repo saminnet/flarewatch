@@ -8,6 +8,13 @@ All notable changes to FlareWatch will be documented in this file.
 
 - Heartbeat monitors now accept a [cron schedule](docs/monitors.md#cron-schedules) and an optional time zone instead of a fixed interval. Existing `periodSeconds` schedules work as before. ([#140](https://github.com/saminnet/flarewatch/pull/140))
 
+### Fixed
+
+- Removing a monitor or switching it to a heartbeat clears its failure count. Restoring the check no longer lets old failures trigger an early alert or count the same downtime twice.
+- If a heartbeat fails or recovers while other checks are still running, history, alerts and callbacks use the ping time.
+- FlareWatch sends the recovery alert even if the next job starts before the next check. If it starts in the same second as the previous job's success ping, the status page shows it as running.
+- During a heartbeat outage, a check at the next deadline no longer records a miss one second early.
+
 ## 3.8.0 - 2026-12-19
 
 ### Added

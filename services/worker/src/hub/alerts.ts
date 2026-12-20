@@ -89,7 +89,7 @@ export interface Alert {
   error: string;
   /** Down alerts only: names of the monitors behind this one that are down too. */
   alsoDown: string[];
-  /** Recoveries only: when the outage ended. */
+  /** Recovery time or a heartbeat ping later than the check start. */
   at?: number;
   downAt?: number;
   /** Reminders only: this one's number, counted from 1. */
@@ -171,7 +171,7 @@ export class Alerts {
    * incident; a blocked monitor sends no new down or error alert.
    */
   decide(run: AlertRun, policy: AlertPolicy): Alert[] {
-    const { now, runNumber, monitors, openBefore, openNow, activeMaintenances } = run;
+    const { runNumber, monitors, openBefore, openNow, activeMaintenances } = run;
     const ancestors = dependencyClosure(monitors);
     const isDown = (id: string) => openNow.has(id);
     const blocked = (id: string) => [...(ancestors.get(id) ?? [])].some(isDown);
@@ -181,6 +181,7 @@ export class Alerts {
     for (const monitor of monitors) {
       if (run.skipDecisions?.has(monitor.id) || policy.skipIds.includes(monitor.id)) continue;
       const change = changes.get(monitor.id);
+      const now = change?.checkedAt ?? run.now;
       if (change?.changeType === 'up') {
         // Closes an alert that went out, whatever blocks or maintenance say now.
         const closed = openBefore.get(monitor.id);
@@ -258,6 +259,7 @@ export class Alerts {
           reopenedAt: open.reopenedAt,
           run: runNumber,
           kind: 'down',
+          ...(now !== run.now && { at: now }),
           ...(open.alert.downAt != null && { downAt: open.alert.downAt }),
           incidentStartTime: start,
           error,
