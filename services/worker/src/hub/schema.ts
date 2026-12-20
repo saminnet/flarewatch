@@ -204,6 +204,7 @@ const MIGRATIONS: (string | ((sql: Sql) => void))[][] = [
     'ALTER TABLE incidents ADD COLUMN down_at INTEGER',
     'ALTER TABLE expiry_alerts ADD COLUMN lease_until INTEGER NOT NULL DEFAULT 0',
   ],
+  ['ALTER TABLE incidents ADD COLUMN subscriber_down_id INTEGER NOT NULL DEFAULT 0'],
 ];
 
 export function migrate(sql: Sql): void {

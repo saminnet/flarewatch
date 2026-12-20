@@ -80,7 +80,7 @@ export function createHub(db = new DatabaseSync(':memory:'), env: Env = {}) {
   // SAFETY: the fake implements the SQL, transaction and alarm operations used by the hub.
   const hub = new MonitorHub(ctx as typeof ctx & DurableObjectState, env);
   migrated = true;
-  return { hub, db, storage: ctx.storage };
+  return { hub, db, storage: ctx.storage, ctx };
 }
 
 /** A namespace whose every name resolves to this hub, standing in for the MONITOR_HUB binding. */

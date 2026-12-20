@@ -18,6 +18,8 @@ All notable changes to FlareWatch will be documented in this file.
 - Switching a monitor to a heartbeat clears its old expiry warning, even before the first job finishes.
 - History and monitor details now refresh while the tab is visible. You no longer need to reload the page to see new incidents.
 - Filtering the dashboard and toggling a group no longer reopens groups hidden by the filter.
+- After three unclassified Cloudflare email failures for one recipient, FlareWatch logs the skip and continues with the next address.
+- Scheduled checks restore missing mail alarms. If an outage ends while subscriptions are off or the monitor is private, turning notifications back on no longer sends the old outage notice.
 
 ## 3.8.0 - 2026-12-19
 

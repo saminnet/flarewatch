@@ -19,7 +19,7 @@ it('replays an outbox row across failure, partial send, midnight, success and fi
   };
   const events: OutboxEvent[] = [
     { type: 'batch built', batch },
-    { type: 'batch failed' },
+    { type: 'recipient refused' },
     { type: 'advance recipient' },
     { type: 'reserve', day: 1, now: 86400 },
     { type: 'batch sent' },
@@ -36,20 +36,26 @@ it('replays an outbox row across failure, partial send, midnight, success and fi
   });
   expect(replay).toEqual([
     { status: 'sending', sent_to: 0, batch_index: 0, batch: JSON.stringify(batch), attempts: 0 },
-    { status: 'sending', sent_to: 0, batch_index: 0, batch: JSON.stringify(batch), attempts: 1 },
     {
       status: 'sending',
       sent_to: 0,
       batch_index: 0,
-      batch: JSON.stringify({ ...batch, sent: 1 }),
+      batch: JSON.stringify({ ...batch, refusals: 1 }),
       attempts: 1,
     },
     {
       status: 'sending',
       sent_to: 0,
       batch_index: 0,
+      batch: JSON.stringify({ ...batch, sent: 1 }),
+      attempts: 0,
+    },
+    {
+      status: 'sending',
+      sent_to: 0,
+      batch_index: 0,
       batch: JSON.stringify({ ...batch, sent: 1, day: 1 }),
-      attempts: 1,
+      attempts: 0,
     },
     { status: 'waiting', sent_to: 2, batch_index: 1, batch: null, attempts: 0 },
     { status: 'finished', sent_to: 2, batch_index: 1, batch: null, attempts: 0 },

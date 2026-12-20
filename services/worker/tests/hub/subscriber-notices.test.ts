@@ -17,6 +17,10 @@ it('replays notices with reopen, duplicates and recovery before down', () => {
     'reopen',
     'recovery notice sent',
     'down notice sent',
+    'recovery suppressed',
+    'recovery notice sent',
+    'reopen',
+    'down notice sent',
   ];
   let state = NoticeState.Waiting;
   const replay = events.map((event) => {
@@ -30,6 +34,10 @@ it('replays notices with reopen, duplicates and recovery before down', () => {
     NoticeState.RecoverySent,
     NoticeState.RecoverySent,
     NoticeState.Waiting,
+    NoticeState.Waiting,
+    NoticeState.DownSent,
+    NoticeState.Retired,
+    NoticeState.Retired,
     NoticeState.Waiting,
     NoticeState.DownSent,
   ]);

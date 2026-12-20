@@ -13,7 +13,13 @@ import { parseJson, setMeta } from './sql';
 import type { Sql } from './sql';
 import type { Alert } from './alerts';
 import { isPublicMonitor, type Monitor } from '@flarewatch/shared';
-import { readNotice, stepNotice, noticeColumns, type NoticeColumns } from './subscriber-notices';
+import {
+  readNotice,
+  stepNotice,
+  noticeColumns,
+  NoticeState,
+  type NoticeColumns,
+} from './subscriber-notices';
 import {
   readOutbox,
   stepOutbox,
@@ -30,6 +36,7 @@ import {
   type Membership,
 } from './subscriber-membership';
 export const DEFAULT_DAILY_SEND_CAP = 90;
+const MAX_CLOUDFLARE_REFUSALS = 3;
 
 /** Half the cap, so one outage and its recovery reach the whole list within a day. */
 export function defaultMaxSubscribers(dailySendCap = DEFAULT_DAILY_SEND_CAP): number {
@@ -104,6 +111,10 @@ export class Subscribers {
     this.sql.exec('DELETE FROM subscribers WHERE email = ?', email);
   }
 
+  hasQueuedMail(): boolean {
+    return this.sql.exec('SELECT 1 FROM subscriber_outbox LIMIT 1').length > 0;
+  }
+
   count(): number {
     return (
       this.sql.exec<{ total: number }>(
@@ -125,10 +136,7 @@ export class Subscribers {
     if (alert.kind !== 'down' && alert.kind !== 'recovered') return false;
     const monitor = monitors.find(({ id }) => id === alert.monitorId);
     if (!monitor || !isPublicMonitor(monitor)) return false;
-    const [row] = this.sql.exec<NoticeColumns>(
-      'SELECT subscriber_notified, subscriber_recovered FROM incidents WHERE id = ?',
-      alert.incident,
-    );
+    const row = this.notice(alert.incident);
     if (!row) return false;
     const state = readNotice(row);
     const next = stepNotice(
@@ -136,22 +144,59 @@ export class Subscribers {
       alert.kind === 'down' ? 'down notice sent' : 'recovery notice sent',
     );
     if (next === state) return false;
-    const columns = noticeColumns(next);
-    this.sql.exec(
-      'UPDATE incidents SET subscriber_notified = ?, subscriber_recovered = ? WHERE id = ?',
-      columns.subscriber_notified,
-      columns.subscriber_recovered,
-      alert.incident,
-    );
-    this.sql.exec(
-      'INSERT INTO subscriber_outbox (kind, monitor_id, incident_id, payload, created_at) VALUES (?, ?, ?, ?, ?)',
+    const [queued] = this.sql.exec<{ id: number }>(
+      'INSERT INTO subscriber_outbox (kind, monitor_id, incident_id, payload, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
       alert.kind,
       monitor.id,
       alert.incident,
-      JSON.stringify({ name: monitor.name, start: alert.incidentStartTime, at: alert.at ?? now }),
+      JSON.stringify({
+        name: monitor.name,
+        start: alert.incidentStartTime,
+        at: alert.at ?? now,
+      }),
       now,
     );
+    this.writeNotice(
+      alert.incident,
+      next,
+      alert.kind === 'down' ? queued!.id : row.subscriber_down_id,
+    );
     return true;
+  }
+
+  retireDown(incident: number): void {
+    const row = this.notice(incident);
+    if (!row) return;
+    const state = readNotice(row);
+    const next = stepNotice(state, 'recovery suppressed');
+    if (next === state) return;
+    // Older incidents have no queue ID. Retire the last down before a reopen resets the notice.
+    const downId =
+      row.subscriber_down_id ||
+      this.sql.exec<{ id: number }>(
+        "SELECT id FROM subscriber_outbox WHERE (kind = 'confirm') = 0 AND incident_id = ? AND kind = 'down' ORDER BY id DESC LIMIT 1",
+        incident,
+      )[0]?.id;
+    if (downId) this.sql.exec('DELETE FROM subscriber_outbox WHERE id = ?', downId);
+    this.writeNotice(incident, next, 0);
+  }
+
+  private notice(incident: number) {
+    return this.sql.exec<NoticeColumns & { subscriber_down_id: number }>(
+      'SELECT subscriber_notified, subscriber_recovered, subscriber_down_id FROM incidents WHERE id = ?',
+      incident,
+    )[0];
+  }
+
+  private writeNotice(incident: number, next: NoticeState, downId: number) {
+    const columns = noticeColumns(next);
+    this.sql.exec(
+      'UPDATE incidents SET subscriber_notified = ?, subscriber_recovered = ?, subscriber_down_id = ? WHERE id = ?',
+      columns.subscriber_notified,
+      columns.subscriber_recovered,
+      downId,
+      incident,
+    );
   }
 }
 
@@ -197,12 +242,13 @@ const payloadSchema = z.object({
 export async function drainSubscribers(
   subscribers: Subscribers,
   sql: Sql,
-  storage: DurableObjectStorage,
+  storage: Pick<DurableObjectStorage, 'setAlarm' | 'deleteAlarm'>,
   settings: SubscriberSettings,
   monitors: Pick<Monitor, 'id' | 'private'>[],
   env: Env,
   clock: () => number,
   fetcher: typeof fetch = fetch,
+  current = () => true,
 ): Promise<void> {
   const cloudflare = settings.provider === 'cloudflare';
   const sender = cloudflare
@@ -210,8 +256,9 @@ export async function drainSubscribers(
     : env.RESEND_API_KEY && resendSender(env.RESEND_API_KEY, fetcher);
   const startedAt = clock();
   await storage.setAlarm((startedAt + 3600) * 1000);
+  if (!current()) return;
   subscribers.purge(startedAt);
-  for (let request = 0; request < 10; request++) {
+  for (let request = 0; current() && request < 10; request++) {
     const now = clock();
     const day = Math.floor(now / PENDING_SECONDS);
     const tomorrow = (day + 1) * PENDING_SECONDS;
@@ -227,6 +274,7 @@ export async function drainSubscribers(
       else await storage.deleteAlarm();
       return;
     }
+    const payload = payloadSchema.parse(parseJson(row.payload));
     if (row.kind === 'down' && row.sent_to === 0 && row.batch_index === 0 && row.batch === null) {
       const removed = sql.transaction(() => {
         // A recovery row always follows its down row, so the delivery index serves this range
@@ -257,7 +305,6 @@ export async function drainSubscribers(
       writeOutbox(sql, row.id, stepOutbox(state, { type: 'row finished' }));
       continue;
     }
-    const payload = payloadSchema.parse(parseJson(row.payload));
     const [meta] = sql.exec<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'subscriber_sends'",
     );
@@ -304,6 +351,7 @@ export async function drainSubscribers(
           }),
         ),
       );
+      if (!current()) return;
       batch = {
         sent: 0,
         body: JSON.stringify(messages),
@@ -315,8 +363,27 @@ export async function drainSubscribers(
       state = stepOutbox(state, { type: 'batch built', batch });
       if (cloudflare) writeOutbox(sql, row.id, state);
     }
+    // Confirmations can yield to incident mail, so the two queues have separate heads.
+    const cursorKey =
+      row.kind === 'confirm' ? 'subscriber_confirm_cursor' : 'subscriber_alert_cursor';
+    if (cloudflare) {
+      const [progress] = sql.exec<{ sent: number }>(
+        "SELECT json_extract(value,'$.sent') AS sent FROM meta WHERE key=? AND json_extract(value,'$.id')=? AND json_extract(value,'$.batch')=?",
+        cursorKey,
+        row.id,
+        state.batchIndex,
+      );
+      while (batch.sent < (progress?.sent ?? 0)) {
+        state = stepOutbox(state, { type: 'advance recipient' });
+        batch = state.batch!;
+      }
+    }
     // Arm the next attempt before network I/O, including a process death or exhausted platform retries.
-    await storage.setAlarm((now + Math.min(3600, 30 * 2 ** Math.min(state.attempts, 7))) * 1000);
+    const checkpointAttempts = state.attempts;
+    await storage.setAlarm(
+      (now + Math.min(3600, 30 * 2 ** Math.min(checkpointAttempts, 7))) * 1000,
+    );
+    if (!current()) return;
     let spent = used;
     const previous = batch.preparedAt;
     try {
@@ -342,20 +409,6 @@ export async function drainSubscribers(
             ).length > 0;
       };
       if (cloudflare) {
-        // Keep a small cursor instead of rewriting every message after each success.
-        // Confirmations can yield to incident mail, so the two queues have separate heads.
-        const cursorKey =
-          row.kind === 'confirm' ? 'subscriber_confirm_cursor' : 'subscriber_alert_cursor';
-        const [progress] = sql.exec<{ sent: number }>(
-          "SELECT json_extract(value,'$.sent') AS sent FROM meta WHERE key=? AND json_extract(value,'$.id')=? AND json_extract(value,'$.batch')=?",
-          cursorKey,
-          row.id,
-          state.batchIndex,
-        );
-        while (batch.sent < (progress?.sent ?? 0)) {
-          state = stepOutbox(state, { type: 'advance recipient' });
-          batch = state.batch!;
-        }
         while (batch.sent < messages.length) {
           const sendNow = clock();
           if (Math.floor(sendNow / PENDING_SECONDS) !== day) {
@@ -371,14 +424,35 @@ export async function drainSubscribers(
           if (submit) {
             // Reserve quota, not progress. A missing reply can still mean the provider sent mail.
             setMeta(sql, 'subscriber_sends', JSON.stringify({ day, count: spent + 1 }));
-            await sender.send([message], key);
-            spent++;
+            try {
+              await sender.send([message], key);
+              spent++;
+            } catch (error) {
+              if (error instanceof SubscriberSendError || error instanceof PermanentSubscriberError)
+                throw error;
+              spent++;
+              state = stepOutbox(state, { type: 'recipient refused' });
+              if ((state.batch?.refusals ?? 0) < MAX_CLOUDFLARE_REFUSALS) {
+                writeOutbox(sql, row.id, state);
+                if (state.attempts - 1 < checkpointAttempts)
+                  await storage.setAlarm((sendNow + 30) * 1000);
+                console.error('Subscriber send failed', { event: row.id, cause: String(error) });
+                return;
+              }
+            }
           }
           const advanced = stepOutbox(state, { type: 'advance recipient' });
           const receipt = { id: row.id, batch: state.batchIndex, sent: advanced.batch!.sent };
           setMeta(sql, cursorKey, JSON.stringify(receipt));
+          if ((state.batch?.refusals ?? 0) >= MAX_CLOUDFLARE_REFUSALS)
+            console.error('Subscriber recipient skipped after repeated refusals', {
+              event: row.id,
+              batch: state.batchIndex,
+              recipient: batch.sent,
+            });
           state = advanced;
           batch = state.batch!;
+          if (!current()) return;
         }
       } else {
         const lastId = batch.lastId;
@@ -390,6 +464,7 @@ export async function drainSubscribers(
         if (active.length !== messages.length) {
           const body = JSON.stringify(active);
           const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
+          if (!current()) return;
           const suffix = Array.from(new Uint8Array(digest), (byte) =>
             byte.toString(16).padStart(2, '0'),
           ).join('');
@@ -468,6 +543,8 @@ export async function drainSubscribers(
         continue;
       }
       writeOutbox(sql, row.id, stepOutbox(state, { type: 'batch failed' }));
+      if (cloudflare && state.attempts < checkpointAttempts)
+        await storage.setAlarm((clock() + 30) * 1000);
       console.error('Subscriber send failed', { event: row.id, cause: String(error) });
       return;
     }

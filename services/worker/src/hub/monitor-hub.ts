@@ -111,6 +111,9 @@ export class MonitorHub extends DurableObject<Env> {
   private readonly incidents: Incidents;
   private readonly alerts: Alerts;
   private readonly subscribers: Subscribers;
+  private subscriberSettingsVersion = 0;
+  private subscriberWakeVersion = 0;
+  private subscriberDrain: Promise<void> | undefined;
   private revision = crypto.randomUUID();
 
   conditionalView(revision: string | null) {
@@ -399,6 +402,18 @@ export class MonitorHub extends DurableObject<Env> {
             policy,
           )
         : [];
+      for (const update of updates) {
+        if (update.changeType !== 'up') continue;
+        const closed = open.get(update.monitorId);
+        if (
+          closed?.alert.subscriberNotified &&
+          (!subscribers ||
+            !monitors.some(
+              (monitor) => monitor.id === update.monitorId && isPublicMonitor(monitor),
+            ))
+        )
+          this.subscribers.retireDown(closed.id);
+      }
       if (subscribers) this.enqueueAlerts(alerts, updates, open, monitors, now, run, policy);
       if (!policy) this.sql.exec('DELETE FROM pending_recoveries');
       // Only operator channels get a job's report, so it is added after the subscriber queue above.
@@ -630,10 +645,13 @@ export class MonitorHub extends DurableObject<Env> {
     const [stored] = this.sql.exec<{ value: string }>(
       "SELECT value FROM meta WHERE key = 'subscriber_settings'",
     );
-    if (stored?.value === value) return;
-    setMeta(this.sql, 'subscriber_settings', value);
+    const unchanged = stored?.value === value;
+    if (!unchanged) {
+      setMeta(this.sql, 'subscriber_settings', value);
+      this.subscriberSettingsVersion++;
+    }
     if (page.subscribers && page.visibility !== 'private')
-      this.ctx.waitUntil(this.scheduleSubscriberAlarm(now));
+      this.ctx.waitUntil(this.scheduleSubscriberAlarm(now, unchanged));
   }
 
   private enqueueAlerts(
@@ -687,9 +705,28 @@ export class MonitorHub extends DurableObject<Env> {
     return this.subscribers.count();
   }
 
-  private async scheduleSubscriberAlarm(now: number): Promise<void> {
+  private async scheduleSubscriberAlarm(now: number, repair = false): Promise<void> {
+    const version = repair ? this.subscriberWakeVersion : ++this.subscriberWakeVersion;
+    const settings = this.subscriberSettingsVersion;
     const alarm = await this.ctx.storage.getAlarm();
+    if (version !== this.subscriberWakeVersion || settings !== this.subscriberSettingsVersion)
+      return;
+    if (repair) {
+      if (alarm !== null || this.subscriberDrain || !this.subscribers.hasQueuedMail()) return;
+      this.subscriberWakeVersion++;
+    }
     if (alarm === null || alarm > now * 1000) await this.ctx.storage.setAlarm(now * 1000);
+  }
+
+  private async runSubscriberDrain(drain: () => Promise<void>): Promise<void> {
+    while (this.subscriberDrain) await this.subscriberDrain;
+    const active = drain();
+    this.subscriberDrain = active;
+    try {
+      await active;
+    } finally {
+      this.subscriberDrain = undefined;
+    }
   }
 
   async drainSubscriberOutbox(
@@ -697,33 +734,50 @@ export class MonitorHub extends DurableObject<Env> {
     monitors: Monitor[],
     now: number,
   ): Promise<void> {
-    await drainSubscribers(
-      this.subscribers,
-      this.sql,
-      this.ctx.storage,
-      settings,
-      monitors,
-      this.env,
-      () => now,
+    await this.runSubscriberDrain(() =>
+      drainSubscribers(
+        this.subscribers,
+        this.sql,
+        this.ctx.storage,
+        settings,
+        monitors,
+        this.env,
+        () => now,
+      ),
     );
   }
 
   override async alarm(): Promise<void> {
-    const [stored] = this.sql.exec<{ value: string }>(
-      "SELECT value FROM meta WHERE key = 'subscriber_settings'",
-    );
-    if (!stored) return;
-    const settings = subscriberAlarmSchema.parse(parseJson(stored.value));
-    if (!settings.subscribers || settings.visibility === 'private') return;
-    await drainSubscribers(
-      this.subscribers,
-      this.sql,
-      this.ctx.storage,
-      settings.subscribers,
-      settings.monitors,
-      this.env,
-      () => Math.floor(Date.now() / 1000),
-    );
+    await this.runSubscriberDrain(async () => {
+      const [stored] = this.sql.exec<{ value: string }>(
+        "SELECT value FROM meta WHERE key = 'subscriber_settings'",
+      );
+      if (!stored) return;
+      const settings = subscriberAlarmSchema.parse(parseJson(stored.value));
+      if (!settings.subscribers || settings.visibility === 'private') return;
+      const version = this.subscriberSettingsVersion;
+      const wake = this.subscriberWakeVersion;
+      const current = () => version === this.subscriberSettingsVersion;
+      const ownsAlarm = () => current() && wake === this.subscriberWakeVersion;
+      await drainSubscribers(
+        this.subscribers,
+        this.sql,
+        {
+          setAlarm: async (at) => {
+            if (ownsAlarm()) await this.ctx.storage.setAlarm(at);
+          },
+          deleteAlarm: async () => {
+            if (ownsAlarm()) await this.ctx.storage.deleteAlarm();
+          },
+        },
+        settings.subscribers,
+        settings.monitors,
+        this.env,
+        () => Math.floor(Date.now() / 1000),
+        fetch,
+        current,
+      );
+    });
   }
 
   confirmAlerts(outcomes: AlertOutcome[], callbackClaim?: number): void {
