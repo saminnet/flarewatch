@@ -11,6 +11,7 @@ All notable changes to FlareWatch will be documented in this file.
 ### Fixed
 
 - Removing a monitor or switching it to a heartbeat clears its failure count. Restoring the check no longer lets old failures trigger an early alert or count the same downtime twice.
+- The status page counts overlapping downtime only once, even for incidents already in history. Each incident still appears in the details.
 - If a heartbeat fails or recovers while other checks are still running, history, alerts and callbacks use the ping time.
 - FlareWatch sends the recovery alert even if the next job starts before the next check. If it starts in the same second as the previous job's success ping, the status page shows it as running.
 - During a heartbeat outage, a check at the next deadline no longer records a miss one second early.

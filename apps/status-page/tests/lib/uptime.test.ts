@@ -107,6 +107,34 @@ describe('uptime utilities', () => {
     });
   });
 
+  it('counts overlapping downtime once across midnight and keeps each incident visible', () => {
+    const midnight = Date.UTC(2026, 1, 1) / 1000;
+    const state = view(
+      {
+        test: {
+          startedAt: midnight - 180,
+          incidents: [
+            { start: [midnight - 60], end: midnight + 60, error: ['Timeout'] },
+            { start: [midnight - 120], end: midnight + 30, error: ['Offline'] },
+            { start: [midnight + 30], error: ['Unavailable'] },
+          ],
+        },
+      },
+      midnight + 120,
+    );
+
+    const days = generateDailyStatus('test', state);
+    expect(days.at(-2)?.downtime).toBe(120_000);
+    expect(days.at(-1)?.downtime).toBe(120_000);
+    expect(days.at(-1)?.uptime).toBe(0);
+    expect(days.at(-1)?.incidents.map((incident) => incident.error)).toEqual([
+      'Timeout',
+      'Offline',
+      'Unavailable',
+    ]);
+    expect(calculateUptimePercent('test', state)).toBe(20);
+  });
+
   describe('generateDailyStatus', () => {
     it('marks days before monitor start unknown', () => {
       const nowSec = Math.floor(Date.now() / 1000);
