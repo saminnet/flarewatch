@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTestHarness } from 'wrangler';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
 import {
   isValidAnnouncement,
   type CheckResult,
@@ -16,16 +16,18 @@ import { RELEASE_STEP, rewindStatements } from '../helpers/schema-rewind';
 import type { Rows, Run } from '../workerd/entry';
 import type { SubscriberMessage } from '../../src/notifications/subscriber-sender';
 
-// The hub in the workerd that wrangler deploys with. Storage is recreated after
-// every test, so a retried test starts empty.
 const server = createTestHarness({
   root: `${import.meta.dirname}/..`,
   workers: [{ configPath: './workerd/wrangler.toml' }],
 });
 
 beforeAll(() => server.listen(), 60_000);
-afterEach(() => server.reset(), 60_000);
 afterAll(() => server.close());
+
+function fixedHub() {
+  onTestFinished(() => server.reset(), 60_000);
+  return 'flarewatch';
+}
 
 const T0 = Date.parse('2025-01-15T12:00:00Z') / 1000;
 const HOUR = 60 * 60;
@@ -33,6 +35,7 @@ const DAY = 24 * HOUR;
 const FLAP_SECONDS = 15 * 60;
 
 it('atomically appends progress, accepts eleven CJK updates and enforces update limits', async () => {
+  const hub = fixedHub();
   const send = (method: string, body: unknown, path = '/announcements/progress') =>
     server.fetch(path, {
       method,
@@ -54,7 +57,7 @@ it('atomically appends progress, accepts eleven CJK updates and enforces update 
     send('POST', { status: 'monitoring', body, by: 'Pat' }, '/announcements/progress/updates');
   const concurrent = await Promise.all([append('First'), append('Second')]);
   expect(concurrent.map((r) => r.status)).toEqual([200, 200]);
-  const saved = (await view('flarewatch')).body.announcements[0];
+  const saved = (await view(hub)).body.announcements[0];
   const bodies = saved?.updates?.map((update) => update.body);
   expect(bodies).toEqual(expect.arrayContaining(['First', 'Second']));
   expect(bodies).toHaveLength(2);
@@ -106,7 +109,7 @@ const storage = (hub: string) =>
 const closed = (incidents: Incident[]) => incidents.filter(({ end }) => end !== undefined);
 
 it('keeps each skipped monitor’s latest sample across hours, retention and restart', async () => {
-  const hub = 'skipped-latest';
+  const hub = crypto.randomUUID();
   const slow = check('constructor', up(900));
   slow.monitor.checkEveryMinutes = 1440;
   const skipped = { monitor: slow.monitor };
@@ -127,7 +130,7 @@ it('keeps each skipped monitor’s latest sample across hours, retention and res
 }, 60_000);
 
 it('backfills each monitor’s latest sample on upgrade before any new check', async () => {
-  const hub = 'latest-upgrade';
+  const hub = crypto.randomUUID();
   await record(hub, [{ now: T0, records: [check('api', up(900)), check('db', up(10))] }]);
   await record(hub, [
     { now: T0 + HOUR, records: [{ monitor: check('api', up()).monitor }, check('db', up(20))] },
@@ -170,10 +173,18 @@ async function insertHistory(
     JSON.stringify(list),
   );
   const parts: Incident[][] = [[]];
+  let chars = 2; // The JSON array brackets.
   for (const incident of list) {
-    const part = parts[parts.length - 1] ?? [];
-    if (JSON.stringify([...part, incident]).length <= partChars) part.push(incident);
-    else parts.push([incident]);
+    const size = JSON.stringify(incident).length;
+    const part = parts[parts.length - 1]!;
+    const added = size + (part.length ? 1 : 0);
+    if (chars + added > partChars) {
+      parts.push([incident]);
+      chars = size + 2;
+    } else {
+      part.push(incident);
+      chars += added;
+    }
   }
   for (const [part, incidents] of parts.entries()) {
     await sql.exec(
@@ -187,7 +198,7 @@ async function insertHistory(
 
 describe('MonitorHub in workerd after an upgrade from 3.1', () => {
   it('keeps the history, an outage still open, and the last 12 hours of latency', async () => {
-    const hub = 'upgrade';
+    const hub = crypto.randomUUID();
     await record(hub, [
       { now: T0, records: [check('api', up()), check('db', up()), check('web', up())] },
     ]);
@@ -260,7 +271,7 @@ describe('MonitorHub in workerd after an upgrade from 3.1', () => {
 
 describe('MonitorHub in workerd row budgets', () => {
   it('prunes only the claiming monitor’s dates older than ninety days and leaves quiet runs alone', async () => {
-    const hub = 'expiry-retention';
+    const hub = crypto.randomUUID();
     const policy = { gracePeriodSeconds: 0, skipIds: [], skipErrorChanges: false };
     const warned = (id: string, expiryDate: number): CheckRecord => ({
       monitor: { id, name: id, method: 'GET', target: `https://${id}.example.com` },
@@ -293,7 +304,7 @@ describe('MonitorHub in workerd row budgets', () => {
     expect(expired.rows.written).toBeLessThanOrEqual(8);
   }, 60_000);
   it('writes one claim and one acceptance per expiry date, and warning state only on change', async () => {
-    const hub = 'warning-budget';
+    const hub = crypto.randomUUID();
     const run = (now: number, days: number): Run => ({
       now,
       policy: { gracePeriodSeconds: 0, skipIds: [], skipErrorChanges: false },
@@ -331,7 +342,7 @@ describe('MonitorHub in workerd row budgets', () => {
     expect(steady.rows.read).toBeLessThanOrEqual(11);
   }, 60_000);
   it('writes the failure counter only as it grows and once on reset', async () => {
-    const hub = 'threshold-budget';
+    const hub = crypto.randomUUID();
     const run = (now: number, result: CheckResult): Run => {
       const entry = check('api', result);
       return {
@@ -422,7 +433,7 @@ describe('MonitorHub in workerd row budgets', () => {
 
   /** What each operation costs on a hub that has just started, as after hibernation. */
   async function measure(total: number) {
-    const hub = `budget-${total}`;
+    const hub = crypto.randomUUID();
     const seeded = await seed(hub, total);
     const cold = async (request: () => Promise<{ rows: Rows; startup: Rows | undefined }>) => {
       await evict(hub);
@@ -639,7 +650,7 @@ describe('MonitorHub in workerd row budgets', () => {
 
 describe('MonitorHub in workerd after a cold start', () => {
   it('shows an outage and its end that runs recorded before hibernation', async () => {
-    const hub = 'cold-start';
+    const hub = crypto.randomUUID();
     await record(hub, [{ now: T0, records: [check('api', down()), check('db', up())] }]);
     await evict(hub);
 
@@ -665,7 +676,7 @@ describe('MonitorHub in workerd after a cold start', () => {
 
 describe('MonitorHub in workerd storage sizes', () => {
   it('keeps every row of a long, changing history within the row limit', async () => {
-    const hub = 'sizes';
+    const hub = crypto.randomUUID();
     // Three bytes a character, so a part's bytes reach three times its characters.
     const error = (label: string, chars = 500) => `${label} `.padEnd(chars, '漢');
     let now = T0;
@@ -744,7 +755,7 @@ describe('MonitorHub in workerd storage sizes', () => {
   }, 120_000);
 
   it('splits a legacy incident too large for one row down to its first and latest segments', async () => {
-    const hub = 'legacy-segments';
+    const hub = crypto.randomUUID();
     // A release before 3.2.0 kept every segment, and 1,400 of them pass 2 MB.
     const start = Array.from({ length: 1400 }, (_, i) => T0 + i * 60);
     const error = start.map((_, i) => `e${i} `.padEnd(500, '漢'));
@@ -767,7 +778,7 @@ describe('MonitorHub in workerd storage sizes', () => {
 });
 
 it('rolls back every change when storage fails and accepts the same run on retry', async () => {
-  const hub = 'rollback';
+  const hub = crypto.randomUUID();
   await record(hub, [{ now: T0, records: [check('api', up()), check('db', up())] }]);
   const before = (await view(hub)).body;
   const samples = (await latency(hub, 'api', T0 + 60)).body;
@@ -789,7 +800,7 @@ it('rolls back every change when storage fails and accepts the same run on retry
 }, 60_000);
 
 it('keeps the threshold count and the first failure time across a restart', async () => {
-  const hub = 'threshold-restart';
+  const hub = crypto.randomUUID();
   const monitor = {
     id: 'api',
     name: 'API',
@@ -812,7 +823,7 @@ it('keeps the threshold count and the first failure time across a restart', asyn
 }, 60_000);
 
 it('keeps expiry warnings and their delivered claims across a restart', async () => {
-  const hub = 'expiry-restart';
+  const hub = crypto.randomUUID();
   const warned: CheckRecord = check('api', {
     ok: true,
     latency: 10,
@@ -840,7 +851,7 @@ it('keeps expiry warnings and their delivered claims across a restart', async ()
 }, 60_000);
 
 it('acknowledges once with one row written, holds reminders, and carries the responder through recovery', async () => {
-  const hub = 'ack';
+  const hub = crypto.randomUUID();
   const failed = check('api', down('HTTP 503'));
   failed.monitor.reminderEveryChecks = 1;
   const policy = { gracePeriodSeconds: 0, skipIds: [], skipErrorChanges: false };
@@ -887,7 +898,7 @@ describe('subscribers in workerd', () => {
     call<Delivery[]>(hub, '/subscriber-drain', `&now=${now}&cap=${cap}${extra}`, run(now, records));
 
   it('drains with settings supplied by the run instead of the committed config', async () => {
-    const hub = 'flarewatch';
+    const hub = fixedHub();
     const now = Math.floor(Date.now() / 1000) - 1;
     for (const email of ['one@example.com', 'two@example.com']) {
       expect((await action(hub, 'subscribe', now, `&email=${email}`)).body).toBe(true);
@@ -931,7 +942,7 @@ describe('subscribers in workerd', () => {
   });
 
   it('keeps signup idempotent and capped, and expires a pending row at 24 hours', async () => {
-    const hub = 'subscriber-storage';
+    const hub = crypto.randomUUID();
     expect((await action(hub, 'subscribe', T0, '&max=1')).body).toBe(true);
     expect((await action(hub, 'subscribe', T0, '&max=1')).body).toBe(false);
     expect((await action(hub, 'subscribe', T0, '&max=1&email=other@example.com')).body).toBe(false);
@@ -942,7 +953,7 @@ describe('subscribers in workerd', () => {
   });
 
   it('replaces a dropped signup at capacity and retires its delivery receipt', async () => {
-    const hub = 'subscriber-replacement';
+    const hub = crypto.randomUUID();
     const now = Math.floor(Date.now() / 1000);
     expect((await action(hub, 'subscribe', now, '&max=1')).body).toBe(true);
     for (const delay of [0, 30, 90])
@@ -961,8 +972,8 @@ describe('subscribers in workerd', () => {
   });
 
   it('adds no rows to a healthy run and adds one outbox row for an eligible event', async () => {
-    const baseline = 'subscriber-baseline';
-    const hub = 'subscriber-budget';
+    const baseline = crypto.randomUUID();
+    const hub = crypto.randomUUID();
     const healthy = [check('api', up())];
     await record(baseline, [{ now: T0, records: healthy, policy }]);
     await record(hub, run(T0, healthy));
@@ -974,8 +985,8 @@ describe('subscribers in workerd', () => {
     expect(event.rows.written).toBeLessThanOrEqual(normalEvent.rows.written + 4);
     const sql = await storage(hub);
     expect(await sql.exec('SELECT kind FROM subscriber_outbox')).toEqual([{ kind: 'down' }]);
-    const baselineRecoveryHub = 'subscriber-baseline-recovery';
-    const recoveryHub = 'subscriber-recovery-budget';
+    const baselineRecoveryHub = crypto.randomUUID();
+    const recoveryHub = crypto.randomUUID();
     await alert(baselineRecoveryHub, [{ now: T0, records: monitors, policy }]);
     await alert(recoveryHub, run(T0));
     const baselineRecovery = await alert(baselineRecoveryHub, [
@@ -1001,7 +1012,7 @@ describe('subscribers in workerd', () => {
   });
 
   it('drains batches with progress across restart, respects the cap and honours unsubscribe', async () => {
-    const hub = 'subscriber-drain';
+    const hub = crypto.randomUUID();
     await record(hub, run(T0));
     const sql = await storage(hub);
     for (let id = 1; id <= 202; id++)
@@ -1025,7 +1036,7 @@ describe('subscribers in workerd', () => {
   });
 
   it('persists a failed batch and resumes it with the same key after eviction', async () => {
-    const hub = 'subscriber-retry';
+    const hub = crypto.randomUUID();
     await record(hub, run(T0));
     const sql = await storage(hub);
     await sql.exec(
@@ -1044,7 +1055,7 @@ describe('subscribers in workerd', () => {
   });
 
   it('keeps private descendants and failure details out of mail', async () => {
-    const hub = 'subscriber-private';
+    const hub = crypto.randomUUID();
     const hidden = check('private-descendant', down());
     hidden.monitor.private = true;
     hidden.monitor.dependsOn = ['api'];
@@ -1063,7 +1074,7 @@ describe('subscribers in workerd', () => {
 });
 
 it('counts each batch against its UTC day when midnight falls during a drain', async () => {
-  const hub = 'subscriber-midnight';
+  const hub = crypto.randomUUID();
   const records = [check('api', down())];
   const policy = { gracePeriodSeconds: 0, skipIds: [], skipErrorChanges: false };
   await record(hub, [{ now: T0, records, policy, subscribers: true }]);
@@ -1085,14 +1096,16 @@ it('counts each batch against its UTC day when midnight falls during a drain', a
 });
 
 it('claims a subscriber-only incident once when a webhook routes another monitor', async () => {
+  const hub = fixedHub();
+  const comparison = crypto.randomUUID();
   const records = [check('a', up()), check('b', down())];
   const runs = [{ now: T0, records }];
   const writes: number[] = [];
   const baselineWrites: number[] = [];
   for (let index = 0; index < 3; index++) {
-    const actual = await call<number>('flarewatch', '/subscriber-check', '', runs);
+    const actual = await call<number>(hub, '/subscriber-check', '', runs);
     writes.push(actual.rows.written);
-    const baseline = await alert('webhook-delivered', [
+    const baseline = await alert(comparison, [
       {
         now: actual.body + index,
         records,
@@ -1102,7 +1115,7 @@ it('claims a subscriber-only incident once when a webhook routes another monitor
     ]);
     baselineWrites.push(baseline.rows.written);
   }
-  const sql = await storage('flarewatch');
+  const sql = await storage(hub);
   expect(
     await sql.exec(
       "SELECT alert, alert_run, subscriber_notified FROM incidents WHERE monitor_id = 'b'",
@@ -1117,7 +1130,7 @@ it('claims a subscriber-only incident once when a webhook routes another monitor
 });
 
 it('reserves remaining Cloudflare recipients against the new UTC day within a batch', async () => {
-  const hub = 'subscriber-cloudflare-midnight';
+  const hub = crypto.randomUUID();
   const records = [check('api', down())];
   await record(hub, [
     {
