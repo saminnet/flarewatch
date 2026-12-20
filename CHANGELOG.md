@@ -2,7 +2,7 @@
 
 All notable changes to FlareWatch will be documented in this file.
 
-## Unreleased
+## 3.9.0 - 2026-12-20
 
 ### Added
 
@@ -10,20 +10,20 @@ All notable changes to FlareWatch will be documented in this file.
 
 ### Fixed
 
-- Removing a monitor or switching it to a heartbeat clears its failure count. Restoring the check no longer lets old failures trigger an early alert or count the same downtime twice.
-- The status page counts overlapping downtime only once, even for incidents already in history. Each incident still appears in the details.
-- If a heartbeat fails or recovers while other checks are still running, history, alerts and callbacks use the ping time.
-- FlareWatch sends the recovery alert even if the next job starts before the next check. If it starts in the same second as the previous job's success ping, the status page shows it as running.
-- During a heartbeat outage, a check at the next deadline no longer records a miss one second early.
-- Switching a monitor to a heartbeat clears its old expiry warning, even before the first job finishes.
-- History and monitor details now refresh while the tab is visible. If the data is more than 5 minutes old, a warning shows when it was last updated.
-- History filters now wrap on narrow screens so you can select a monitor without scrolling sideways.
-- Filtering the dashboard and toggling a group no longer reopens groups hidden by the filter.
-- After three unclassified Cloudflare email failures for one recipient, FlareWatch logs the skip and continues with the next address.
-- If FlareWatch stops trying to deliver a confirmation through Resend or Cloudflare, you can sign up again right away. If the email arrived despite the error, its link works until you request a replacement or the original 24 hours expire.
-- Scheduled checks restore missing mail alarms. If one mail delivery attempt fails, a waiting alarm can still run.
-- Removing a monitor cancels its queued outage notice. If an outage ends while subscriptions are off or the monitor is private, turning notifications back on no longer sends the old outage notice.
-- If another operator changes or deletes a maintenance window while you have it open, saving or deleting it no longer overwrites their changes or restores the deleted window.
+- Removing a monitor or switching it to a heartbeat clears its failure count. Restoring the check no longer lets old failures trigger an early alert or count the same downtime twice. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- The status page counts overlapping downtime only once, even for incidents already in history. Each incident still appears in the details. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- If a heartbeat fails or recovers while other checks are still running, history, alerts and callbacks use the ping time. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- FlareWatch sends the recovery alert even if the next job starts before the next check. If it starts in the same second as the previous job's success ping, the status page shows it as running. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- During a heartbeat outage, a check at the next deadline no longer records a miss one second early. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- Switching a monitor to a heartbeat clears its old expiry warning, even before the first job finishes. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- History and monitor details now refresh while the tab is visible. If the data is more than 5 minutes old, a warning shows when it was last updated. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- History filters now wrap on narrow screens so you can select a monitor without scrolling sideways. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- Filtering the dashboard and toggling a group no longer reopens groups hidden by the filter. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- After three unclassified Cloudflare email failures for one recipient, FlareWatch logs the skip and continues with the next address. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- If FlareWatch stops trying to deliver a confirmation through Resend or Cloudflare, you can sign up again right away. If the email arrived despite the error, its link works until you request a replacement or the original 24 hours expire. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- Scheduled checks restore missing mail alarms. If one mail delivery attempt fails, a waiting alarm can still run. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- Removing a monitor cancels its queued outage notice. If an outage ends while subscriptions are off or the monitor is private, turning notifications back on no longer sends the old outage notice. ([#142](https://github.com/saminnet/flarewatch/pull/142))
+- If another operator changes or deletes a maintenance window while you have it open, saving or deleting it no longer overwrites their changes or restores the deleted window. ([#142](https://github.com/saminnet/flarewatch/pull/142))
 
 ## 3.8.0 - 2026-12-19
 
