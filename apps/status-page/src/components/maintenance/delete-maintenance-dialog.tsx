@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import type { Maintenance } from '@flarewatch/shared';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -26,10 +25,9 @@ interface DeleteMaintenanceDialogProps {
 
 export function DeleteMaintenanceDialog({
   open,
-  maintenance: target,
+  maintenance,
   onClose,
 }: DeleteMaintenanceDialogProps) {
-  const [maintenance] = useState(target);
   const deleteMutation = useDeleteMaintenance({
     onSuccess: onClose,
   });

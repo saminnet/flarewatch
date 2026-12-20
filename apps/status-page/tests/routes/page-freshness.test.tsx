@@ -165,6 +165,30 @@ it.each([historyUrl, monitorUrl])(
   },
 );
 
+it.each([historyUrl, monitorUrl])(
+  'warns on %s after five minutes until fresh data arrives',
+  async (path) => {
+    const { close, requests } = await openPage(
+      path,
+      async () => ({ ...snapshot(), state: null }),
+      300,
+    );
+    try {
+      expect(screen.queryByText(/Data is stale/)).toBeNull();
+      await advance(1_100);
+      expect(screen.getByText(/Data is stale/)).toBeTruthy();
+      expect(requests).toEqual(['theme']);
+      await advance(12_000);
+      expect(screen.getByText(/Data is stale/)).toBeTruthy();
+      vi.mocked(snapshots.getVisitorSnapshot).mockResolvedValue(snapshot());
+      await advance(30_000);
+      expect(screen.queryByText(/Data is stale/)).toBeNull();
+    } finally {
+      close();
+    }
+  },
+);
+
 it('refreshes an old snapshot on mount without rereading fresh latency', async () => {
   const { close, requests } = await openPage(monitorUrl, undefined, 120);
   try {

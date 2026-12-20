@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/empty-state';
 import { UptimeCalendar } from '@/components/uptime-calendar/uptime-calendar';
+import { StaleDataNotice } from '@/components/stale-data-notice';
 import { IncidentCard } from '@/components/history/incident-card';
 import { MaintenanceEventCard } from '@/components/history/maintenance-event-card';
 import { MaintenanceFormDialog } from '@/components/maintenance/maintenance-form-dialog';
@@ -47,7 +48,8 @@ export function HistoryPage() {
   const [editing, edit] = useReducer(dialogStep<Maintenance>, CLOSED_DIALOG);
   const [deleting, remove] = useReducer(dialogStep<Maintenance>, CLOSED_DIALOG);
   const { loaderNowMs } = historyRoute.useLoaderData();
-  const nowMs = useNow({ serverTime: loaderNowMs, lastUpdate: state?.lastUpdate ?? 0 });
+  const lastUpdate = state?.lastUpdate ?? 0;
+  const nowMs = useNow({ serverTime: loaderNowMs, lastUpdate });
   const {
     month: selectedMonth,
     monitor: selectedMonitor,
@@ -109,6 +111,7 @@ export function HistoryPage() {
         )}
       </div>
 
+      <StaleDataNotice lastUpdate={lastUpdate} nowMs={nowMs} />
       {state && <UptimeCalendar monitors={monitors} state={state} selectedMonth={resolvedMonth} />}
 
       <ManageAnnouncements

@@ -2,7 +2,7 @@
 
 The status page is a Worker that reads what the monitor Worker saves. Visitors see public monitors, their uptime and response times, and the incident and maintenance history.
 
-The main page picks up each new check run on its own, about once a minute, without a reload. A page in a background tab waits until you come back to it. If no check run has finished for 5 minutes, the page says its data is stale. The history and monitor pages show what was current when you opened them.
+The main page, History and monitor details refresh automatically while the tab is visible. A background tab waits until you return. If the last update is more than 5 minutes old, the page warns you that the data is stale. History and monitor details keep showing the last available data if a refresh fails.
 
 ## Sign in
 

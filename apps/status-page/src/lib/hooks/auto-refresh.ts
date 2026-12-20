@@ -2,7 +2,13 @@ import {
   AUTO_REFRESH_MIN_OPEN_SECONDS,
   REFRESH_COOLDOWN_SECONDS,
   REFRESH_THRESHOLD_SECONDS,
+  STALE_THRESHOLD_SECONDS,
+  TIME_MS,
 } from '../constants';
+
+export function staleAtMs(lastUpdate: number): number {
+  return (lastUpdate + STALE_THRESHOLD_SECONDS) * TIME_MS.SECOND;
+}
 
 export type RefreshState =
   | { status: 'waiting'; currentTime: number }

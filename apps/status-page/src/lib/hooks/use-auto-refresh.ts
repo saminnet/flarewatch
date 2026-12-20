@@ -1,15 +1,10 @@
 import { useState, useEffect, useEffectEvent } from 'react';
-import { stepRefresh, type RefreshState } from './auto-refresh';
+import { staleAtMs, stepRefresh, type RefreshState } from './auto-refresh';
 import { useQueryClient } from '@tanstack/react-query';
 import { useWindowVisibility } from './use-window-visibility';
 import { useHydrated } from './use-hydrated';
 import { qk } from '@/lib/query/keys';
-import {
-  STALE_THRESHOLD_SECONDS,
-  REFRESH_THRESHOLD_SECONDS,
-  AUTO_REFRESH_MIN_OPEN_SECONDS,
-  TIME_MS,
-} from '@/lib/constants';
+import { REFRESH_THRESHOLD_SECONDS, AUTO_REFRESH_MIN_OPEN_SECONDS, TIME_MS } from '@/lib/constants';
 
 interface UseAutoRefreshOptions {
   lastUpdate: number; // Unix timestamp in seconds
@@ -40,7 +35,7 @@ export function useAutoRefresh({ lastUpdate }: UseAutoRefreshOptions): UseAutoRe
   const displayOpenTime = isHydrated ? openTime : lastUpdate;
 
   const dataAge = displayTime - lastUpdate;
-  const isStale = dataAge > STALE_THRESHOLD_SECONDS;
+  const isStale = displayTime * TIME_MS.SECOND > staleAtMs(lastUpdate);
   const pageOpenedLongEnough = currentTime - displayOpenTime > AUTO_REFRESH_MIN_OPEN_SECONDS;
   const needsRefresh = dataAge > REFRESH_THRESHOLD_SECONDS;
   const willRefreshSoon = needsRefresh && pageOpenedLongEnough && isWindowVisible;
@@ -73,6 +68,11 @@ export function useRefreshTimer({
   const queryClient = useQueryClient();
   const period = lastUpdate === undefined ? TIME_MS.MINUTE : TIME_MS.SECOND;
   const clockTick = useEffectEvent((nowMs: number) => onClockTick?.(nowMs));
+  const crossedStaleThreshold = useEffectEvent((fromMs: number, toMs: number) => {
+    if (!lastUpdate) return false;
+    const staleAt = staleAtMs(lastUpdate);
+    return fromMs <= staleAt && toMs > staleAt;
+  });
   const refreshTick = useEffectEvent((previous: RefreshState | undefined, nowMs: number) => {
     if (lastUpdate === undefined) return previous;
     const transition = stepRefresh(previous ?? { status: 'waiting', currentTime: lastUpdate }, {
@@ -102,7 +102,11 @@ export function useRefreshTimer({
     const interval = setInterval(() => {
       const nowMs = Date.now();
       previous = refreshTick(previous, nowMs);
-      if (period === TIME_MS.MINUTE || Math.abs(nowMs - lastClockAt) >= TIME_MS.MINUTE) {
+      if (
+        period === TIME_MS.MINUTE ||
+        Math.abs(nowMs - lastClockAt) >= TIME_MS.MINUTE ||
+        crossedStaleThreshold(lastClockAt, nowMs)
+      ) {
         lastClockAt = nowMs;
         clockTick(nowMs);
       }

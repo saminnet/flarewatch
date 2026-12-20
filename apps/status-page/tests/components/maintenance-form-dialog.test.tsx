@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { useState } from 'react';
+import { useReducer, useState } from 'react';
+import { CLOSED_DIALOG, dialogStep } from '@/lib/dialog-state';
 import { useQuery } from '@tanstack/react-query';
-import { isJsonObject } from '@flarewatch/shared';
+import { isJsonObject, type Maintenance } from '@flarewatch/shared';
 import type { Snapshot } from '@/lib/public-view';
 import { qk } from '@/lib/query/keys';
 import { DeleteMaintenanceDialog } from '@/components/maintenance/delete-maintenance-dialog';
@@ -56,8 +57,10 @@ const windowBeforeEdit = {
 };
 
 function ConflictSession({ remove }: { remove: boolean }) {
-  const [session, setSession] = useState(1);
-  const [open, setOpen] = useState(true);
+  const [dialog, dispatch] = useReducer(
+    dialogStep<Maintenance>,
+    dialogStep<Maintenance>(CLOSED_DIALOG, { type: 'open', target: windowBeforeEdit }),
+  );
   const { data } = useQuery({
     queryKey: qk.operatorSnapshot,
     queryFn: async () => (await (await fetch('/snapshot')).json()) as Snapshot,
@@ -70,22 +73,21 @@ function ConflictSession({ remove }: { remove: boolean }) {
     },
     staleTime: Infinity,
   });
-  const props = { open, maintenance: data.maintenances[0], onClose: () => setOpen(false) };
+  const props = {
+    open: dialog.status === 'open',
+    maintenance: dialog.target,
+    onClose: () => dispatch({ type: 'close' }),
+  };
   return (
     <>
       <p>{data.maintenances[0]?.body}</p>
-      <button
-        onClick={() => {
-          setSession(session + 1);
-          setOpen(true);
-        }}
-      >
+      <button onClick={() => dispatch({ type: 'open', target: data.maintenances[0] })}>
         Reopen
       </button>
       {remove ? (
-        <DeleteMaintenanceDialog key={session} {...props} />
+        <DeleteMaintenanceDialog key={dialog.key} {...props} />
       ) : (
-        <MaintenanceFormDialog key={session} {...props} monitors={[]} />
+        <MaintenanceFormDialog key={dialog.key} {...props} monitors={[]} />
       )}
     </>
   );
