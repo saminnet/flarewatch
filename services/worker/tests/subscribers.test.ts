@@ -127,7 +127,7 @@ function captureMail(afterSend?: (index: number) => void) {
 describe('subscriber outbox action sequences', () => {
   async function droppedConfirmation(code: string, failures: number) {
     const mail: string[] = [];
-    const { hub, env, page, settle } = subscriberAlarmFixture(async ({ text }) => {
+    const { hub, db, env, page, settle } = subscriberAlarmFixture(async ({ text }) => {
       mail.push(text);
       if (mail.length <= failures) throw Object.assign(new Error('refused'), { code });
     });
@@ -154,7 +154,7 @@ describe('subscriber outbox action sequences', () => {
       const link = text.split(/\s+/).find((word) => word.includes('/subscribe/confirm?'));
       return post('/confirm' + new URL(link!).search);
     };
-    return { hub, signup, confirm, mail, settle };
+    return { hub, db, signup, confirm, mail, settle };
   }
 
   it.each([
@@ -164,10 +164,11 @@ describe('subscriber outbox action sequences', () => {
   ] as const)(
     'checks the original link after %s at %i attempts and %i seconds',
     async (code, failures, age, status) => {
-      const { hub, confirm, mail } = await droppedConfirmation(code, failures);
+      const { hub, db, confirm, mail } = await droppedConfirmation(code, failures);
       vi.setSystemTime((T + age) * 1000);
       expect((await confirm(mail[0]!)).status).toBe(status);
       expect(hub.subscriberCount()).toBe(status === 200 ? 1 : 0);
+      expect(db.prepare('SELECT subscriber_id FROM dropped_confirmations').all()).toEqual([]);
     },
   );
 
@@ -325,6 +326,24 @@ describe('subscriber outbox action sequences', () => {
     },
   );
 
+  it('discards queued outage mail when a removed monitor returns healthy before delivery', async () => {
+    const sent: string[] = [];
+    const { hub, db, env, page, settle } = subscriberAlarmFixture(async ({ subject }) => {
+      sent.push(subject);
+    });
+    confirmed(db, 1);
+    hub.record(T, [check('api', down())], policy, true, page);
+    expect(outbox(db)).toHaveLength(1);
+    hub.record(T + 60, [check('other', up())], policy, true, page);
+    await settle();
+    const restarted = createHub(db, env).hub;
+    restarted.record(T + 120, [check('api', up()), check('other', up())], policy, true, page);
+    vi.setSystemTime((T + 120) * 1000);
+    await restarted.alarm();
+    expect(sent).toEqual([]);
+    expect(outbox(db)).toEqual([]);
+  });
+
   it('does not send a legacy down notice again after a disabled recovery and a reopen', async () => {
     const sent: string[] = [];
     const { hub, db, page, settle } = subscriberAlarmFixture(async ({ subject }) => {
@@ -435,6 +454,24 @@ describe('subscriber outbox action sequences', () => {
       expect(delivered).toEqual(['person1@example.com', 'person2@example.com']);
     },
   );
+
+  it('lets a waiting alarm retry cleanup after the first drain fails without resending mail', async () => {
+    const send = vi.fn<SubscriberEmailBinding['send']>().mockResolvedValue(undefined);
+    const { hub, db, storage, page, settle } = subscriberAlarmFixture(send);
+    confirmed(db, 1);
+    hub.record(T, [check('api', down())], policy, true, page);
+    await settle();
+    vi.setSystemTime(T * 1000);
+    const failure = new Error('injected alarm cleanup failure');
+    const cleanup = vi.spyOn(storage, 'deleteAlarm').mockRejectedValueOnce(failure);
+    const results = await Promise.allSettled([hub.alarm(), hub.alarm()]);
+    expect(results).toEqual([
+      { status: 'rejected', reason: failure },
+      { status: 'fulfilled', value: undefined },
+    ]);
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
 
   it('does not give a second claimant the same recipient before the first reply settles', async () => {
     const requested: string[] = [];

@@ -104,7 +104,7 @@ export class Subscribers {
       const current = readMembership(row);
       const next = stepMembership(current, { type: 'confirm', now });
       if (next.state !== MembershipState.Confirmed) return false;
-      if (next !== current)
+      if (next !== current) {
         this.sql.exec(
           'UPDATE subscribers SET state = ?, confirmed_at = ? WHERE email = ? AND id = ?',
           next.state,
@@ -112,6 +112,8 @@ export class Subscribers {
           email,
           generation,
         );
+        this.sql.exec('DELETE FROM dropped_confirmations WHERE subscriber_id = ?', generation);
+      }
       return true;
     });
   }

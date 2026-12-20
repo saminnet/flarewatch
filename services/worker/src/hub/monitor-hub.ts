@@ -355,7 +355,9 @@ export class MonitorHub extends DurableObject<Env> {
       // outage now, and its row goes once retention below has removed its incidents.
       const configured = new Set([...monitors.map(({ id }) => id), ...newer]);
       for (const [monitorId, incident] of open) {
-        if (!configured.has(monitorId)) this.incidents.close(incident, now);
+        if (configured.has(monitorId)) continue;
+        if (incident.alert.subscriberNotified) this.subscribers.retireDown(incident.id);
+        this.incidents.close(incident, now);
       }
       this.incidents.expire(now - HISTORY_RETENTION_SECONDS);
       for (const [id, row] of rows) {
@@ -719,7 +721,8 @@ export class MonitorHub extends DurableObject<Env> {
   }
 
   private async runSubscriberDrain(drain: () => Promise<void>): Promise<void> {
-    while (this.subscriberDrain) await this.subscriberDrain;
+    // Only the owner reports its failure. Waiters still need to run their own drain.
+    while (this.subscriberDrain) await Promise.allSettled([this.subscriberDrain]);
     const active = drain();
     this.subscriberDrain = active;
     try {
