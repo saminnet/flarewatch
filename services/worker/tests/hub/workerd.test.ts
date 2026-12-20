@@ -54,9 +54,18 @@ it('atomically appends progress, accepts eleven CJK updates and enforces update 
     send('POST', { status: 'monitoring', body, by: 'Pat' }, '/announcements/progress/updates');
   const concurrent = await Promise.all([append('First'), append('Second')]);
   expect(concurrent.map((r) => r.status)).toEqual([200, 200]);
-  const saved: unknown = await concurrent[1]!.json();
-  if (!isValidAnnouncement(saved)) throw new Error('Expected announcement');
-  expect(saved.updates?.map((u) => u.body)).toEqual(['First', 'Second']);
+  const saved = (await view('flarewatch')).body.announcements[0];
+  const bodies = saved?.updates?.map((update) => update.body);
+  expect(bodies).toEqual(expect.arrayContaining(['First', 'Second']));
+  expect(bodies).toHaveLength(2);
+  for (const [index, response] of concurrent.entries()) {
+    const reply: unknown = await response.json();
+    if (!isValidAnnouncement(reply)) throw new Error('Expected announcement');
+    const body = index === 0 ? 'First' : 'Second';
+    expect(reply.updates?.map((update) => update.body)).toEqual(
+      bodies?.slice(0, bodies.indexOf(body) + 1),
+    );
+  }
   expect((await append('x'.repeat(2001))).status).toBe(400);
   for (let i = 0; i < 11; i++) expect((await append('界'.repeat(2000))).status).toBe(200);
   for (let i = 13; i < 20; i++) expect((await append(`Update ${i}`)).status).toBe(200);
