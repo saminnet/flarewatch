@@ -125,11 +125,7 @@ function captureMail(afterSend?: (index: number) => void) {
 }
 
 describe('subscriber outbox action sequences', () => {
-  it.each([
-    ['E_SENDER_NOT_VERIFIED', 1],
-    ['E_SENDER_DOMAIN_NOT_AVAILABLE', 1],
-    ['E_FIXTURE_UNKNOWN', 3],
-  ] as const)('accepts only the retry email link after %s', async (code, failures) => {
+  async function droppedConfirmation(code: string, failures: number) {
     const mail: string[] = [];
     const { hub, env, page, settle } = subscriberAlarmFixture(async ({ text }) => {
       mail.push(text);
@@ -138,12 +134,13 @@ describe('subscriber outbox action sequences', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.setSystemTime(T * 1000);
     page.subscribers.dailySendCap = 8;
+    const config = { ...page, subscribers: { ...page.subscribers, maxSubscribers: 1 } };
     hub.record(T, [check('api', up())], policy, true, page);
     const post = (path: string, body: string | null = null) =>
       handleSubscriberRequest(
         new Request('https://internal/subscribers' + path, { method: 'POST', body }),
         { ...env, MONITOR_HUB: hubNamespace(hub) },
-        page,
+        config,
       );
     const signup = () => post('', JSON.stringify({ email: 'retry@example.com' }));
     expect((await signup()).status).toBe(200);
@@ -153,14 +150,38 @@ describe('subscriber outbox action sequences', () => {
       await hub.alarm();
     }
     expect(mail).toHaveLength(failures);
-    expect((await signup()).status).toBe(200);
-    await settle();
-    await hub.alarm();
-    expect(mail).toHaveLength(failures + 1);
     const confirm = (text: string) => {
       const link = text.split(/\s+/).find((word) => word.includes('/subscribe/confirm?'));
       return post('/confirm' + new URL(link!).search);
     };
+    return { hub, signup, confirm, mail, settle };
+  }
+
+  it.each([
+    ['E_SENDER_NOT_VERIFIED', 1, 86399, 200],
+    ['E_FIXTURE_UNKNOWN', 3, 86399, 200],
+    ['E_FIXTURE_UNKNOWN', 3, 86400, 400],
+  ] as const)(
+    'checks the original link after %s at %i attempts and %i seconds',
+    async (code, failures, age, status) => {
+      const { hub, confirm, mail } = await droppedConfirmation(code, failures);
+      vi.setSystemTime((T + age) * 1000);
+      expect((await confirm(mail[0]!)).status).toBe(status);
+      expect(hub.subscriberCount()).toBe(status === 200 ? 1 : 0);
+    },
+  );
+
+  it.each([
+    ['E_SENDER_NOT_VERIFIED', 1],
+    ['E_SENDER_DOMAIN_NOT_AVAILABLE', 1],
+    ['E_FIXTURE_UNKNOWN', 3],
+  ] as const)('accepts only the retry email link after %s', async (code, failures) => {
+    const { hub, signup, confirm, mail, settle } = await droppedConfirmation(code, failures);
+    expect((await signup()).status).toBe(200);
+    expect(hub.subscribe('retry@example.com', T + 90)).toBe(false);
+    await settle();
+    await hub.alarm();
+    expect(mail).toHaveLength(failures + 1);
     expect((await confirm(mail[0]!)).status).toBe(400);
     expect((await confirm(mail[failures]!)).status).toBe(200);
     expect(hub.subscriberCount()).toBe(1);
@@ -682,6 +703,35 @@ describe('subscriber alarm drain', () => {
     );
     expect(sent).toEqual([]);
   });
+
+  it.each([400, 422, 'timeout'] as const)(
+    'allows replacement after Resend drops a confirmation: %s',
+    async (failure) => {
+      const { hub, db } = createHub(undefined, mailEnv);
+      const { network, sent } = captureMail();
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const email = 'retry@example.com';
+      expect(hub.subscribe(email, T, 1)).toBe(true);
+      if (failure === 'timeout') network.mockRejectedValueOnce(new Error('connection lost'));
+      else
+        network.mockResolvedValueOnce(
+          Response.json({ name: 'invalid_parameter' }, { status: failure }),
+        );
+      await hub.drainSubscriberOutbox(settings, [], T);
+      const now = failure === 'timeout' ? T + 23 * 3600 : T;
+      if (failure === 'timeout') {
+        expect(hub.subscribe(email, T + 60, 1)).toBe(false);
+        await hub.drainSubscriberOutbox(settings, [], now);
+      }
+      expect(network).toHaveBeenCalledTimes(1);
+      expect(outbox(db)).toEqual([]);
+      expect(hub.subscribe(email, now, 1)).toBe(true);
+      await hub.drainSubscriberOutbox(settings, [], now);
+      expect(sent).toHaveLength(1);
+      expect(hub.confirmSubscriber(email, '1', now)).toBe(false);
+      expect(hub.confirmSubscriber(email, '2', now)).toBe(true);
+    },
+  );
 
   it('does not retry ambiguous batches after the provider forgets their idempotency key', async () => {
     const { hub, db } = createHub(undefined, mailEnv);

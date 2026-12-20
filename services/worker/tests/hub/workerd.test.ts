@@ -941,6 +941,25 @@ describe('subscribers in workerd', () => {
     );
   });
 
+  it('replaces a dropped signup at capacity and retires its delivery receipt', async () => {
+    const hub = 'subscriber-replacement';
+    const now = Math.floor(Date.now() / 1000);
+    expect((await action(hub, 'subscribe', now, '&max=1')).body).toBe(true);
+    for (const delay of [0, 30, 90])
+      await drain(hub, now + delay, 10, '&provider=cloudflare&fail=true');
+    const sql = await storage(hub);
+    expect(await sql.exec('SELECT subscriber_id FROM dropped_confirmations')).toEqual([
+      { subscriber_id: 1 },
+    ]);
+    expect((await action(hub, 'subscribe', now + 90, '&max=1&email=other@example.com')).body).toBe(
+      false,
+    );
+    expect((await action(hub, 'subscribe', now + 90, '&max=1')).body).toBe(true);
+    expect(await sql.exec('SELECT subscriber_id FROM dropped_confirmations')).toEqual([]);
+    expect((await action(hub, 'confirm', now + 91)).body).toBe(false);
+    expect((await action(hub, 'confirm', now + 91, '&generation=2')).body).toBe(true);
+  });
+
   it('adds no rows to a healthy run and adds one outbox row for an eligible event', async () => {
     const baseline = 'subscriber-baseline';
     const hub = 'subscriber-budget';

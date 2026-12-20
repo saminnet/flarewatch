@@ -109,6 +109,7 @@ export class MonitorHub extends Hub {
         RESEND_API_KEY: 'test-key',
         SUBSCRIBER_EMAIL: {
           async send(message) {
+            if (fail) throw new Error('Connection lost');
             sent.push({ key: null, recipients: message.to, text: [message.text] });
             if (sent.length === 1 && rollover) time += 86400;
           },

@@ -61,14 +61,23 @@ export class Subscribers {
     return this.sql.transaction(() => {
       this.purge(now);
       const [existing] = this.sql.exec<MembershipRow>(
-        'SELECT state, created_at, confirmed_at FROM subscribers WHERE email = ?',
+        `SELECT CASE WHEN state = 'pending' AND dropped.subscriber_id IS NOT NULL
+                     THEN 'retryable' ELSE state END AS state, created_at, confirmed_at
+         FROM subscribers LEFT JOIN dropped_confirmations AS dropped ON dropped.subscriber_id = subscribers.id
+         WHERE email = ?`,
         email,
       );
       const current = readMembership(existing);
       const next = stepMembership(current, { type: 'signup', now });
       if (next === current || next.state !== MembershipState.Pending) return false;
-      const [count] = this.sql.exec<{ total: number }>('SELECT COUNT(*) AS total FROM subscribers');
-      if ((count?.total ?? 0) >= max) return false;
+      if (current.state === MembershipState.Retryable) {
+        this.sql.exec('DELETE FROM subscribers WHERE email = ?', email);
+      } else {
+        const [count] = this.sql.exec<{ total: number }>(
+          'SELECT COUNT(*) AS total FROM subscribers',
+        );
+        if ((count?.total ?? 0) >= max) return false;
+      }
       const [row] = this.sql.exec<{ id: number }>(
         'INSERT INTO subscribers (email, state, created_at) VALUES (?, ?, ?) RETURNING id',
         email,
@@ -258,7 +267,7 @@ export async function drainSubscribers(
   await storage.setAlarm((startedAt + 3600) * 1000);
   if (!current()) return;
   subscribers.purge(startedAt);
-  for (let request = 0; current() && request < 10; request++) {
+  drain: for (let request = 0; current() && request < 10; request++) {
     const now = clock();
     const day = Math.floor(now / PENDING_SECONDS);
     const tomorrow = (day + 1) * PENDING_SECONDS;
@@ -439,12 +448,15 @@ export async function drainSubscribers(
                 console.error('Subscriber send failed', { event: row.id, cause: String(error) });
                 return;
               }
-              releaseFailedSignup(sql, row, batch.lastId);
               console.error('Subscriber recipient skipped after repeated refusals', {
                 event: row.id,
                 batch: state.batchIndex,
                 recipient: batch.sent,
               });
+              if (row.kind === 'confirm') {
+                dropRow(sql, row, state, batch.lastId);
+                continue drain;
+              }
             }
           }
           const advanced = stepOutbox(state, { type: 'advance recipient' });
@@ -480,7 +492,7 @@ export async function drainSubscribers(
         const sendNow = clock();
         if (Math.floor(sendNow / PENDING_SECONDS) !== day) return;
         if (previous !== null && sendNow - previous >= 23 * 3600) {
-          finishBatch(sql, row, state);
+          dropBatch(sql, row, state, lastId);
           console.error('Expired ambiguous subscriber batch', {
             event: row.id,
             batch: state.batchIndex,
@@ -489,7 +501,7 @@ export async function drainSubscribers(
         }
         if (state.status === OutboxStatus.Prepared || batch.day !== day) {
           if (batch.size > limit) {
-            finishBatch(sql, row, state);
+            dropBatch(sql, row, state, lastId);
             console.error('Subscriber batch larger than the daily cap skipped', {
               event: row.id,
               batch: state.batchIndex,
@@ -512,7 +524,7 @@ export async function drainSubscribers(
       finishBatch(sql, row, state);
     } catch (error) {
       if (error instanceof SubscriberSendError && error.action === 'skip batch') {
-        finishBatch(sql, row, state);
+        dropBatch(sql, row, state, batch.lastId);
         console.error('Subscriber batch skipped', { event: row.id, cause: String(error) });
         continue;
       }
@@ -538,8 +550,7 @@ export async function drainSubscribers(
       )
         setMeta(sql, 'subscriber_sends', JSON.stringify({ day, count: spent }));
       if (error instanceof PermanentSubscriberError) {
-        releaseFailedSignup(sql, row, batch.lastId);
-        writeOutbox(sql, row.id, stepOutbox(state, { type: 'row finished' }));
+        dropRow(sql, row, state, batch.lastId);
         console.error('Permanent subscriber send failure', { event: row.id, cause: String(error) });
         continue;
       }
@@ -553,9 +564,22 @@ export async function drainSubscribers(
   await storage.setAlarm((clock() + 30) * 1000);
 }
 
-function releaseFailedSignup(sql: Sql, row: OutboxRow, subscriberId: number): void {
-  if (row.kind === 'confirm')
-    sql.exec("DELETE FROM subscribers WHERE id = ? AND state = 'pending'", subscriberId);
+function dropBatch(sql: Sql, row: OutboxRow, state: OutboxState, lastId: number): void {
+  if (row.kind === 'confirm') dropRow(sql, row, state, lastId);
+  else finishBatch(sql, row, state);
+}
+
+function dropRow(sql: Sql, row: OutboxRow, state: OutboxState, subscriberId: number): void {
+  sql.transaction(() => {
+    if (row.kind === 'confirm') {
+      sql.exec(
+        `INSERT INTO dropped_confirmations (subscriber_id)
+         SELECT id FROM subscribers WHERE id = ? AND state = 'pending'`,
+        subscriberId,
+      );
+    }
+    writeOutbox(sql, row.id, stepOutbox(state, { type: 'row finished' }));
+  });
 }
 
 const quotaSchema = z.object({
@@ -608,14 +632,14 @@ function finishBatch(sql: Sql, row: OutboxRow, state: OutboxState): void {
 }
 
 type MembershipRow = {
-  state: MembershipState.Pending | MembershipState.Confirmed;
+  state: MembershipState.Pending | MembershipState.Retryable | MembershipState.Confirmed;
   created_at: number;
   confirmed_at: number | null;
 };
 
 function readMembership(row: MembershipRow | undefined): Membership {
   if (!row) return { state: MembershipState.Absent };
-  return row.state === MembershipState.Pending
+  return row.state !== MembershipState.Confirmed
     ? { state: row.state, createdAt: row.created_at }
     : { state: row.state, confirmedAt: row.confirmed_at! };
 }

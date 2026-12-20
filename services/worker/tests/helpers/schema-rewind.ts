@@ -67,6 +67,7 @@ const UNDO = new Map([
     ],
   ],
   [22, ['ALTER TABLE incidents DROP COLUMN subscriber_down_id']],
+  [23, ['DROP TABLE dropped_confirmations']],
 ]);
 
 /** The schema step each release ended at. */
