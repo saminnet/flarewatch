@@ -15,15 +15,57 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  quality:
+  changes:
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      docs: ${{ steps.docs.outputs.only }}
+      test-pr: ${{ github.event_name == 'pull_request' && steps.docs.outputs.only != 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
-      - name: Setup Vite+
+      - name: Validate release notes and identify documentation changes
+        id: docs
+        if: github.repository == 'saminnet/flarewatch' && github.event_name != 'workflow_dispatch'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          node -e '
+            const text = require("node:fs").readFileSync("CHANGELOG.md", "utf8");
+            const sections = text.split(/^## /m);
+            const release = sections[1]?.startsWith("Unreleased\n") ? sections[2] : sections[1];
+            const [heading, ...lines] = (release ?? "").split("\n");
+            const date = heading.match(/^\d+\.\d+\.\d+ - (\d{4}-\d{2}-\d{2})$/)?.[1];
+            if (!date || new Date(date).toISOString().slice(0, 10) !== date) throw Error("Invalid release heading");
+            if (!lines.some(line => /^- \S/.test(line))) throw Error("Missing release notes");
+          '
+
+          git diff --quiet --no-renames "$BASE" HEAD -- . ':(exclude,glob)*.md' ':(exclude,glob)docs/**/*.md' || exit 0
+          # A failed or unknown base deployment must still get a retry on main.
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs"
+          status=$(gh api "$runs?event=push&branch=main&head_sha=$BASE&per_page=1" --jq '.workflow_runs[0].conclusion') || exit 0
+          if [[ "$status" == success ]]; then echo "only=true" >> "$GITHUB_OUTPUT"; fi
+
+  checks:
+    needs: changes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+        with:
+          persist-credentials: false
+
+      - &setup
+        name: Setup Vite+
         uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
         with:
           node-version: '26'
@@ -32,6 +74,7 @@ jobs:
 
       # A key per run, because GitHub never overwrites a saved key. Vite+ fingerprints the inputs.
       - name: Restore task cache
+        if: needs.changes.outputs.docs != 'true'
         id: task-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -45,40 +88,57 @@ jobs:
         run: vp check
 
       - name: Run unit tests
+        if: needs.changes.outputs.docs != 'true'
         timeout-minutes: 5
         run: vp run test
 
       - name: Save task cache
+        if: needs.changes.outputs.docs != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: node_modules/.vite/task-cache
           key: ${{ steps.task-cache.outputs.cache-primary-key }}
 
       - name: Check React code
+        if: needs.changes.outputs.docs != 'true'
         timeout-minutes: 5
         run: vp run --filter status-page doctor
 
+      - name: Build worker for pull requests
+        if: needs.changes.outputs.test-pr == 'true'
+        timeout-minutes: 5
+        run: vp run --filter worker build
+
+  browser:
+    needs: changes
+    if: needs.changes.outputs.test-pr == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *setup
+
+      - name: Read installed Playwright version
+        id: playwright
+        working-directory: apps/status-page
+        run: node -p "'version=' + require('@playwright/test/package.json').version" >> "$GITHUB_OUTPUT"
+
       - name: Restore browser cache
-        if: ${{ github.event_name == 'pull_request' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('pnpm-lock.yaml', 'apps/status-page/package.json') }}
-          restore-keys: |
-            ${{ runner.os }}-playwright-
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
       - name: Install Chromium for browser tests
-        if: ${{ github.event_name == 'pull_request' }}
         timeout-minutes: 10
         run: vp exec --filter status-page -- playwright install --only-shell chromium
 
       - name: Run status page browser tests
-        if: ${{ github.event_name == 'pull_request' }}
         timeout-minutes: 10
         run: vp exec --filter status-page -- playwright test
 
       - name: Upload browser test artifacts
-        if: ${{ github.event_name == 'pull_request' && failure() }}
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report-${{ github.sha }}
@@ -88,21 +148,33 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Build worker for pull requests
-        if: ${{ github.event_name == 'pull_request' && success() }}
-        timeout-minutes: 5
-        run: vp run --filter worker build
+  quality:
+    if: always()
+    needs: [changes, checks, browser]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 1
+    steps:
+      - name: Require all applicable checks
+        env:
+          EXPECT_BROWSER: ${{ needs.changes.outputs.test-pr == 'true' && 'success' || 'skipped' }}
+        run: |
+          test "${{ needs.changes.result }}" = success
+          test "${{ needs.checks.result }}" = success
+          test "${{ needs.browser.result }}" = "$EXPECT_BROWSER"
 
   build-and-deploy:
     name: Deploy to Cloudflare
-    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    if: >-
+      !cancelled() && needs.quality.result == 'success' &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      needs.changes.outputs.docs != 'true'
     concurrency:
       group: deploy-${{ github.repository }}-${{ github.ref }}
       cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 5
-    needs: quality
-    # Only this job gets the token: the quality job installs and runs third-party code.
+    needs: [changes, quality]
+    # Only this job gets the token: checks install and run third-party code.
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -169,7 +241,7 @@ jobs:
             CREATE_EXIT="$?"
             set -e
 
-            if [ "$CREATE_EXIT" -ne 0 ] && ! printf '%s\n' "$CREATE_OUTPUT" | grep -qi 'already exists'; then
+            if [ "$CREATE_EXIT" -ne 0 ] && ! grep -qi 'already exists' <<< "$CREATE_OUTPUT"; then
               printf '%s\n' "$CREATE_OUTPUT"
               exit "$CREATE_EXIT"
             fi
