@@ -6,7 +6,7 @@ All notable changes to FlareWatch will be documented in this file.
 
 ### Added
 
-- Set `mcp: true` in `packages/config/src/access.ts` to let people sign MCP apps on their computer in to `/mcp`, with the password or a provider. Each app sees what its person sees on the page, private-only status pages included. `/mcp` then needs sign-in on public status pages too. Without the setting, `/mcp` works as before. See [Connect an AI agent](docs/status-page.md#connect-an-ai-agent).
+- Set `mcp: true` in `packages/config/src/access.ts` to let people sign MCP apps on their computer in to `/mcp`, with the password or a provider. Each app sees what its person sees on the page, private-only status pages included. `/mcp` then needs sign-in on public status pages too. Without the setting, `/mcp` works as before. See [Connect an AI agent](docs/status-page.md#connect-an-ai-agent). ([#146](https://github.com/saminnet/flarewatch/pull/146))
 
 ## 3.9.0 - 2026-12-20
 
