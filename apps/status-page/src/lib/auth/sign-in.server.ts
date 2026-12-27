@@ -100,6 +100,22 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 }
 
+/**
+ * A minimal page that moves the browser on. Used instead of a 302 where a
+ * cross-site hop would withhold a SameSite=Strict cookie, or where form-action
+ * 'self' would block a redirect after a form post.
+ */
+export function continuePage(target: string, extraHeaders?: Headers): Response {
+  const headers = new Headers(extraHeaders);
+  headers.set('Content-Type', 'text/html; charset=utf-8');
+  headers.set('Cache-Control', 'no-store');
+  const escaped = escapeHtml(target);
+  return new Response(
+    `<!doctype html><meta http-equiv="refresh" content="0;url=${escaped}"><a href="${escaped}">Continue</a>`,
+    { status: 200, headers },
+  );
+}
+
 export async function finishSignIn(
   request: Request,
   { env, access = accessConfig, fetch: fetchFn = fetch }: SignInDeps,
@@ -143,17 +159,8 @@ export async function finishSignIn(
   if (!kv) return new Response('FLAREWATCH_STATE binding not found', { status: 500 });
 
   const sessionId = await startSession(kv, clientIp(request), identity);
-  const headers = new Headers({
-    'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-store',
-  });
+  const headers = new Headers();
   headers.append('Set-Cookie', sessionCookie(request, sessionId));
   headers.append('Set-Cookie', flowCookie(request, '', 0));
-  // A page, not a redirect: after a cross-site hop the browser would hold back
-  // the SameSite=Strict session cookie on a redirect, but sends it here.
-  const target = escapeHtml(flow.returnTo);
-  return new Response(
-    `<!doctype html><meta http-equiv="refresh" content="0;url=${target}"><a href="${target}">Continue</a>`,
-    { status: 200, headers },
-  );
+  return continuePage(flow.returnTo, headers);
 }
