@@ -27,4 +27,8 @@ export const accessConfig: AccessConfig = {
   audiences: {
     acme: { members: ['*@acme.example'], groups: ['Acme'] },
   },
+
+  // Let MCP apps on your computer sign in to /mcp using FlareWatch sessions.
+  // Setting this makes /mcp require sign-in on public and private-only pages alike.
+  // mcp: true,
 };

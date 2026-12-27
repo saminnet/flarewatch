@@ -55,7 +55,7 @@ To set up a provider:
 2. Add it to `access.ts` with the client ID.
 3. Add two GitHub secrets ([how](deploy.md#3-add-secrets-to-your-fork)): `FLAREWATCH_AUTH_SECRET`, any long random string, and `FLAREWATCH_OIDC_SECRETS`, each client secret keyed by provider id, like `{"pocket-id": "...", "github": "..."}`. A Pocket ID client set up as public needs no client secret.
 
-Pocket ID sends your groups when the client asks for them, so `group:` rules follow the groups you manage there.
+Pocket ID sends your groups when the client asks for them, so `group:` rules follow the groups you manage there. To sign MCP apps in with your password or provider, see [Sign in on /mcp](#sign-in-on-mcp).
 
 ## Maintenance
 
@@ -236,7 +236,7 @@ Every page sends a Content-Security-Policy header. It lets a page run scripts on
 
 Connect an MCP client to `https://status.example.com/mcp`, with your status page's host in place of `status.example.com`.
 The endpoint uses Streamable HTTP with JSON responses and protocol version `2025-11-25`.
-It needs no sign-in.
+By default it needs no sign-in on a public page and returns HTTP 404 on a private-only page. To let operators, members and audiences read their view through `/mcp`, set `mcp: true` in `packages/config/src/access.ts` ([below](#sign-in-on-mcp)).
 
 For Claude Code:
 
@@ -260,24 +260,54 @@ For clients with a JSON config, use this shape or your client's equivalent:
 | Tool             | Input                                 | Returns                                                                                                             |
 | ---------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `get_status`     | `{}`                                  | Overall state, counts of up, degraded and down monitors, last update, active announcements and maintenance windows. |
-| `list_monitors`  | `{}`                                  | Published monitor IDs, names, groups, current states, displayed uptime and open incidents.                          |
-| `get_monitor`    | `{ "id": "api" }`                     | One published monitor's current state and its newest 10 incidents.                                                  |
+| `list_monitors`  | `{}`                                  | Visible monitor IDs, names, groups, current states, displayed uptime and open incidents.                            |
+| `get_monitor`    | `{ "id": "api" }`                     | One visible monitor's current state and its newest 10 incidents.                                                    |
 | `list_incidents` | `{ "monitorId": "api", "limit": 20 }` | Incidents, newest first. Both fields are optional. The limit defaults to 50 and accepts 1 through 50.               |
 
 Each tool returns compact JSON and a one-line summary in a text block.
 Incident times and the last update include Unix seconds alongside ISO 8601 strings in the page's configured `timezone` (UTC by default), and incidents include `durationSeconds` and a human-readable `duration` (measured to `updatedAt` while an incident is open). Maintenance and announcement dates keep the page API's format.
 Uptime uses the same two-decimal display as the page, including `Pending` and `Starting...` before enough data arrives.
 
-An agent sees only what a visitor can read, even when the request carries a sign-in cookie.
-Private monitors and their maintenance windows stay hidden. Mixed maintenance windows list only published monitor IDs.
-An unknown or private monitor ID returns the same tool error with code 404.
-On a private-only page, every request to `/mcp` returns HTTP 404.
+Without `mcp: true` in `access.ts`, an agent sees only what a visitor can read, even when the request carries a sign-in cookie, and every request to `/mcp` on a private-only page returns HTTP 404. With it, an agent sees what the signed-in person sees on the page.
+Monitors hidden from the reader stay hidden, along with their maintenance windows. A maintenance window that also covers other monitors lists only the visible IDs.
+An unknown or hidden monitor ID returns the same tool error with code 404.
 Tools cannot change config, edit announcements or maintenance, run checks, or read operator details such as heartbeat ping URLs.
 
-The endpoint shares the visitor API's cache and `pageConfig.apiCorsOrigins` policy.
+The endpoint shares `pageConfig.apiCorsOrigins` (and, without `mcp: true`, the visitor API's cache).
 Requests use POST with `Content-Type: application/json` and a body of at most 16 KiB.
 After initialization, send `MCP-Protocol-Version: 2025-11-25` on each request.
-GET returns 405 because the endpoint does not offer an SSE stream.
+GET returns 405 because the endpoint does not offer an SSE stream (or 401 when `mcp: true` is set and no bearer token is sent).
+
+### Sign in on /mcp
+
+To let people connect an MCP app on their computer, set `mcp: true` in `packages/config/src/access.ts`:
+
+```ts
+export const accessConfig: AccessConfig = {
+  mcp: true,
+  // Plus your providers, operators, members or audiences, or FLAREWATCH_ADMIN_BASIC_AUTH.
+};
+```
+
+This works with the sign-in you already use, whether that's the password, GitHub or an OpenID Connect provider, and needs no extra setup at the provider.
+
+To connect Claude Code:
+
+1. Add the server with `claude mcp add --transport http flarewatch https://status.example.com/mcp`.
+2. In Claude Code, run `/mcp`, pick `flarewatch` and choose **Authenticate**.
+3. Sign in to the status page in the browser window that opens, then choose **Allow**.
+
+What to know:
+
+- Setting `mcp: true` requires sign-in on `/mcp` for both public and private-only pages. Browser sign-in cookies are ignored on `/mcp`, and MCP tokens cannot open the status page or admin endpoints.
+- Each signed-in person sees the same monitors, maintenance windows and announcements they see on the page under `access.ts`: operators and full members see every monitor, and audience members see published monitors plus their configured page groups. An account that matches no rule can't sign in. If you remove someone who is already connected, `/mcp` answers HTTP 403.
+- Private monitor names, maintenance details and failure errors visible to that person are returned by the tools and therefore reach their AI client.
+- Tokens last 90 days. When a token expires, `/mcp` answers 401 and you sign in again from the app.
+- Access ends early if you change or remove `FLAREWATCH_ADMIN_BASIC_AUTH` (for password sign-ins), remove the person from `access.ts` (takes effect on the next request), or the app revokes its token at `POST /oauth/revoke`.
+- An app gets the provider groups from your last sign-in to the status page and keeps them until its token expires. To pick up a group change, sign out of the status page, sign in again, then reconnect the app. To cut someone off at once, change `access.ts`.
+- Signing out of the status page in your browser does not disconnect MCP apps.
+- Choosing **Allow** counts toward the same limit of 5 a minute per IP as signing in.
+- Only apps running on your own computer can connect (their return address must be `http://` on `localhost`, `127.0.0.1` or `[::1]`). Hosted web apps such as claude.ai on the web cannot connect, nor can apps that run inside a browser page.
 
 ### Admin endpoints
 
