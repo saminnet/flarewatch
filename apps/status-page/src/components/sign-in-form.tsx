@@ -22,6 +22,8 @@ interface SignInFormProps {
   passwordSignIn: boolean;
   providers: { id: string; name: string }[];
   error?: string | undefined;
+  /** Where to go after signing in. The server checks it. */
+  next?: string | undefined;
 }
 
 function SignInHeading({
@@ -42,9 +44,16 @@ function SignInHeading({
   );
 }
 
-export function SignInForm({ privateOnly, passwordSignIn, providers, error }: SignInFormProps) {
+export function SignInForm({
+  privateOnly,
+  passwordSignIn,
+  providers,
+  error,
+  next,
+}: SignInFormProps) {
   const isHydrated = useHydrated();
   const loginMutation = useSignIn();
+  const returnQuery = next ? `?next=${encodeURIComponent(next)}` : '';
   const loginError =
     loginMutation.error?.message ??
     (loginMutation.isIdle && error ? PROVIDER_ERRORS.get(error) : null);
@@ -80,7 +89,7 @@ export function SignInForm({ privateOnly, passwordSignIn, providers, error }: Si
                 // A full page load, not a router link: the server redirects to the provider.
                 <a
                   key={provider.id}
-                  href={`/auth/${encodeURIComponent(provider.id)}`}
+                  href={`/auth/${encodeURIComponent(provider.id)}${returnQuery}`}
                   className={buttonVariants({ variant: 'outline', className: 'w-full' })}
                 >
                   Continue with {provider.name}

@@ -2,14 +2,26 @@ import { createFileRoute, redirect } from '@tanstack/react-router';
 import { IconLock } from '@tabler/icons-react';
 import { SignInForm } from '@/components/sign-in-form';
 import { EmptyState } from '@/components/ui/empty-state';
+import { safeReturnTo } from '@/lib/auth/flow';
 import { PAGE_CONTAINER_CLASSES } from '@/lib/constants';
 import { usePageHydrated } from '@/lib/hooks/use-page-hydration';
 
+interface LoginSearch {
+  error?: string;
+  next?: string;
+}
+
 export const Route = createFileRoute('/login')({
-  validateSearch: (search): { error?: string } =>
-    typeof search.error === 'string' ? { error: search.error } : {},
-  beforeLoad: ({ context }) => {
-    if (context.session.viewer !== 'visitor') throw redirect({ to: '/' });
+  validateSearch: (search): LoginSearch => ({
+    ...(typeof search.error === 'string' && { error: search.error }),
+    ...(typeof search.next === 'string' && { next: search.next }),
+  }),
+  beforeLoad: ({ context, search }) => {
+    if (context.session.viewer !== 'visitor') {
+      const target = safeReturnTo(search.next ?? null);
+      if (target === '/') throw redirect({ to: '/' });
+      throw redirect({ href: target });
+    }
   },
   component: LoginPage,
 });
@@ -17,7 +29,7 @@ export const Route = createFileRoute('/login')({
 function LoginPage() {
   usePageHydrated();
   const { session } = Route.useRouteContext();
-  const { error } = Route.useSearch();
+  const { error, next } = Route.useSearch();
 
   if (!session.canSignIn) {
     return (
@@ -37,6 +49,7 @@ function LoginPage() {
       passwordSignIn={session.passwordSignIn}
       providers={session.providers}
       error={error}
+      next={next}
     />
   );
 }
