@@ -2,6 +2,7 @@ import { createServerFn } from '@tanstack/react-start';
 import { parseAuthSecret } from './auth-secret';
 import { getConfig, isPrivateOnly } from './config';
 import { resolveRuntimeEnv } from './runtime-env';
+import { isMcpSignInOn } from './auth/mcp-token.server';
 import { getRequest } from '@tanstack/react-start/server';
 import { accessConfig } from '@flarewatch/config/access';
 import { getViewer, isSignInConfigured, signedInAs, type Viewer } from './operator.server';
@@ -17,6 +18,8 @@ export type Session = {
   providers: { id: string; name: string }[];
   /** Visitors see only the sign-in page. */
   privateOnly: boolean;
+  /** People can sign MCP apps in, on /connect. */
+  mcpSignIn?: true;
 };
 
 export const getSessionServerFn = createServerFn({ method: 'GET' }).handler(
@@ -33,6 +36,7 @@ export const getSessionServerFn = createServerFn({ method: 'GET' }).handler(
       passwordSignIn: Boolean(secret),
       providers: (accessConfig.providers ?? []).map(({ id, name }) => ({ id, name })),
       privateOnly: isPrivateOnly(getConfig()),
+      ...(isMcpSignInOn() && { mcpSignIn: true }),
     };
   },
 );

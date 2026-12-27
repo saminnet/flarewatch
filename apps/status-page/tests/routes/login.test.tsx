@@ -6,11 +6,13 @@ import {
   createRoute,
   createRootRouteWithContext,
   createRouter,
+  isNotFound,
   isRedirect,
   RouterProvider,
 } from '@tanstack/react-router';
 import { act, render, screen } from '@testing-library/react';
 import { expect, it } from 'vite-plus/test';
+import { Route as ConnectRoute } from '@/routes/connect';
 import { Route } from '@/routes/login';
 import type { Session } from '@/lib/session';
 import { createTestQueryClient } from '../helpers/render';
@@ -84,4 +86,28 @@ it('redirects signed-in visitors on /login to a safe next path and rejects exter
   for (const unsafe of ['//evil.example', '/\\evil.example', '/\t/evil.example']) {
     expect(captureRedirect(unsafe)).toMatchObject({ to: '/' });
   }
+});
+
+it('sends signed-out people from /connect to sign in, and has no such page without mcp', () => {
+  const beforeLoad = ConnectRoute.options.beforeLoad as (opts: {
+    context: { session: Partial<Session> };
+    location: { href: string };
+  }) => void;
+  const open = (session: Partial<Session>) => {
+    try {
+      beforeLoad({ context: { session }, location: { href: '/connect?request=abc' } });
+      return null;
+    } catch (thrown) {
+      return thrown;
+    }
+  };
+
+  const signIn = open({ viewer: 'visitor', mcpSignIn: true });
+  expect(isRedirect(signIn) && signIn.options).toMatchObject({
+    to: '/login',
+    search: { next: '/connect?request=abc' },
+  });
+  expect(open({ viewer: 'operator', mcpSignIn: true })).toBeNull();
+  expect(isNotFound(open({ viewer: 'visitor' }))).toBe(true);
+  expect(isNotFound(open({ viewer: 'operator' }))).toBe(true);
 });

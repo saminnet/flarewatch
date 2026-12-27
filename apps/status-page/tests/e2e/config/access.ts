@@ -7,4 +7,5 @@ export const accessConfig: AccessConfig = {
   operators: ['operator@e2e.test'],
   members: ['member@e2e.test'],
   audiences: { partner: { members: ['partner@e2e.test'], groups: ['Partner'] } },
+  mcp: true,
 };

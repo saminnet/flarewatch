@@ -99,4 +99,10 @@ describe('accessConfigIssues', () => {
       ),
     ).toEqual(['access.audiences.acme: no page group is named "Acne"']);
   });
+
+  it('accepts a boolean mcp flag and rejects other values', () => {
+    expect(accessConfigIssues({ mcp: true }, [])).toEqual([]);
+    expect(accessConfigIssues({ mcp: false }, [])).toEqual([]);
+    expect(accessConfigIssues({ mcp: 'yes' }, [])).not.toEqual([]);
+  });
 });

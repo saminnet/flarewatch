@@ -10,11 +10,15 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AuthorizeRouteImport } from './routes/authorize'
+import { Route as ConnectRouteImport } from './routes/connect'
 import { Route as FeedDotatomRouteImport } from './routes/feed[.]atom'
 import { Route as HistoryRouteImport } from './routes/history'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as SubscribeRouteImport } from './routes/subscribe'
+import { Route as DotwellKnownOauthAuthorizationServerRouteImport } from './routes/[.]well-known.oauth-authorization-server'
+import { Route as DotwellKnownOauthProtectedResourceRouteImport } from './routes/[.]well-known.oauth-protected-resource'
 import { Route as ApiBadgeRouteImport } from './routes/api/badge'
 import { Route as ApiBadgeDotsvgRouteImport } from './routes/api/badge[.]svg'
 import { Route as ApiDataRouteImport } from './routes/api/data'
@@ -23,9 +27,13 @@ import { Route as AuthProviderRouteImport } from './routes/auth.$provider'
 import { Route as AuthCallbackRouteImport } from './routes/auth.callback'
 import { Route as EmbedMonitorIdRouteImport } from './routes/embed.$monitorId'
 import { Route as MonitorsMonitorIdRouteImport } from './routes/monitors.$monitorId'
+import { Route as OauthRegisterRouteImport } from './routes/oauth.register'
+import { Route as OauthRevokeRouteImport } from './routes/oauth.revoke'
+import { Route as OauthTokenRouteImport } from './routes/oauth.token'
 import { Route as PingSplatRouteImport } from './routes/ping.$'
 import { Route as SubscribeConfirmRouteImport } from './routes/subscribe.confirm'
 import { Route as SubscribeUnsubscribeRouteImport } from './routes/subscribe.unsubscribe'
+import { Route as DotwellKnownOauthProtectedResourceMcpRouteImport } from './routes/[.]well-known.oauth-protected-resource.mcp'
 import { Route as ApiAdminAckRouteImport } from './routes/api/admin/ack'
 import { Route as ApiAdminAnnouncementsRouteImport } from './routes/api/admin/announcements'
 import { Route as ApiAdminCheckRouteImport } from './routes/api/admin/check'
@@ -35,6 +43,16 @@ import { Route as ApiAdminSessionRouteImport } from './routes/api/admin/session'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthorizeRoute = AuthorizeRouteImport.update({
+  id: '/authorize',
+  path: '/authorize',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ConnectRoute = ConnectRouteImport.update({
+  id: '/connect',
+  path: '/connect',
   getParentRoute: () => rootRouteImport,
 } as any)
 const FeedDotatomRoute = FeedDotatomRouteImport.update({
@@ -62,6 +80,18 @@ const SubscribeRoute = SubscribeRouteImport.update({
   path: '/subscribe',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DotwellKnownOauthAuthorizationServerRoute =
+  DotwellKnownOauthAuthorizationServerRouteImport.update({
+    id: '/.well-known/oauth-authorization-server',
+    path: '/.well-known/oauth-authorization-server',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const DotwellKnownOauthProtectedResourceRoute =
+  DotwellKnownOauthProtectedResourceRouteImport.update({
+    id: '/.well-known/oauth-protected-resource',
+    path: '/.well-known/oauth-protected-resource',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiBadgeRoute = ApiBadgeRouteImport.update({
   id: '/api/badge',
   path: '/api/badge',
@@ -102,6 +132,21 @@ const MonitorsMonitorIdRoute = MonitorsMonitorIdRouteImport.update({
   path: '/monitors/$monitorId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OauthRegisterRoute = OauthRegisterRouteImport.update({
+  id: '/oauth/register',
+  path: '/oauth/register',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OauthRevokeRoute = OauthRevokeRouteImport.update({
+  id: '/oauth/revoke',
+  path: '/oauth/revoke',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OauthTokenRoute = OauthTokenRouteImport.update({
+  id: '/oauth/token',
+  path: '/oauth/token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PingSplatRoute = PingSplatRouteImport.update({
   id: '/ping/$',
   path: '/ping/$',
@@ -117,6 +162,12 @@ const SubscribeUnsubscribeRoute = SubscribeUnsubscribeRouteImport.update({
   path: '/unsubscribe',
   getParentRoute: () => SubscribeRoute,
 } as any)
+const DotwellKnownOauthProtectedResourceMcpRoute =
+  DotwellKnownOauthProtectedResourceMcpRouteImport.update({
+    id: '/mcp',
+    path: '/mcp',
+    getParentRoute: () => DotwellKnownOauthProtectedResourceRoute,
+  } as any)
 const ApiAdminAckRoute = ApiAdminAckRouteImport.update({
   id: '/api/admin/ack',
   path: '/api/admin/ack',
@@ -145,11 +196,15 @@ const ApiAdminSessionRoute = ApiAdminSessionRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/authorize': typeof AuthorizeRoute
+  '/connect': typeof ConnectRoute
   '/feed.atom': typeof FeedDotatomRoute
   '/history': typeof HistoryRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
   '/subscribe': typeof SubscribeRouteWithChildren
+  '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRoute
+  '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   '/api/badge': typeof ApiBadgeRoute
   '/api/badge.svg': typeof ApiBadgeDotsvgRoute
   '/api/data': typeof ApiDataRoute
@@ -158,9 +213,13 @@ export interface FileRoutesByFullPath {
   '/auth/callback': typeof AuthCallbackRoute
   '/embed/$monitorId': typeof EmbedMonitorIdRoute
   '/monitors/$monitorId': typeof MonitorsMonitorIdRoute
+  '/oauth/register': typeof OauthRegisterRoute
+  '/oauth/revoke': typeof OauthRevokeRoute
+  '/oauth/token': typeof OauthTokenRoute
   '/ping/$': typeof PingSplatRoute
   '/subscribe/confirm': typeof SubscribeConfirmRoute
   '/subscribe/unsubscribe': typeof SubscribeUnsubscribeRoute
+  '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
   '/api/admin/ack': typeof ApiAdminAckRoute
   '/api/admin/announcements': typeof ApiAdminAnnouncementsRoute
   '/api/admin/check': typeof ApiAdminCheckRoute
@@ -169,11 +228,15 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/authorize': typeof AuthorizeRoute
+  '/connect': typeof ConnectRoute
   '/feed.atom': typeof FeedDotatomRoute
   '/history': typeof HistoryRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
   '/subscribe': typeof SubscribeRouteWithChildren
+  '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRoute
+  '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   '/api/badge': typeof ApiBadgeRoute
   '/api/badge.svg': typeof ApiBadgeDotsvgRoute
   '/api/data': typeof ApiDataRoute
@@ -182,9 +245,13 @@ export interface FileRoutesByTo {
   '/auth/callback': typeof AuthCallbackRoute
   '/embed/$monitorId': typeof EmbedMonitorIdRoute
   '/monitors/$monitorId': typeof MonitorsMonitorIdRoute
+  '/oauth/register': typeof OauthRegisterRoute
+  '/oauth/revoke': typeof OauthRevokeRoute
+  '/oauth/token': typeof OauthTokenRoute
   '/ping/$': typeof PingSplatRoute
   '/subscribe/confirm': typeof SubscribeConfirmRoute
   '/subscribe/unsubscribe': typeof SubscribeUnsubscribeRoute
+  '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
   '/api/admin/ack': typeof ApiAdminAckRoute
   '/api/admin/announcements': typeof ApiAdminAnnouncementsRoute
   '/api/admin/check': typeof ApiAdminCheckRoute
@@ -194,11 +261,15 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/authorize': typeof AuthorizeRoute
+  '/connect': typeof ConnectRoute
   '/feed.atom': typeof FeedDotatomRoute
   '/history': typeof HistoryRoute
   '/login': typeof LoginRoute
   '/mcp': typeof McpRoute
   '/subscribe': typeof SubscribeRouteWithChildren
+  '/.well-known/oauth-authorization-server': typeof DotwellKnownOauthAuthorizationServerRoute
+  '/.well-known/oauth-protected-resource': typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   '/api/badge': typeof ApiBadgeRoute
   '/api/badge.svg': typeof ApiBadgeDotsvgRoute
   '/api/data': typeof ApiDataRoute
@@ -207,9 +278,13 @@ export interface FileRoutesById {
   '/auth/callback': typeof AuthCallbackRoute
   '/embed/$monitorId': typeof EmbedMonitorIdRoute
   '/monitors/$monitorId': typeof MonitorsMonitorIdRoute
+  '/oauth/register': typeof OauthRegisterRoute
+  '/oauth/revoke': typeof OauthRevokeRoute
+  '/oauth/token': typeof OauthTokenRoute
   '/ping/$': typeof PingSplatRoute
   '/subscribe/confirm': typeof SubscribeConfirmRoute
   '/subscribe/unsubscribe': typeof SubscribeUnsubscribeRoute
+  '/.well-known/oauth-protected-resource/mcp': typeof DotwellKnownOauthProtectedResourceMcpRoute
   '/api/admin/ack': typeof ApiAdminAckRoute
   '/api/admin/announcements': typeof ApiAdminAnnouncementsRoute
   '/api/admin/check': typeof ApiAdminCheckRoute
@@ -220,11 +295,15 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/authorize'
+    | '/connect'
     | '/feed.atom'
     | '/history'
     | '/login'
     | '/mcp'
     | '/subscribe'
+    | '/.well-known/oauth-authorization-server'
+    | '/.well-known/oauth-protected-resource'
     | '/api/badge'
     | '/api/badge.svg'
     | '/api/data'
@@ -233,9 +312,13 @@ export interface FileRouteTypes {
     | '/auth/callback'
     | '/embed/$monitorId'
     | '/monitors/$monitorId'
+    | '/oauth/register'
+    | '/oauth/revoke'
+    | '/oauth/token'
     | '/ping/$'
     | '/subscribe/confirm'
     | '/subscribe/unsubscribe'
+    | '/.well-known/oauth-protected-resource/mcp'
     | '/api/admin/ack'
     | '/api/admin/announcements'
     | '/api/admin/check'
@@ -244,11 +327,15 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/authorize'
+    | '/connect'
     | '/feed.atom'
     | '/history'
     | '/login'
     | '/mcp'
     | '/subscribe'
+    | '/.well-known/oauth-authorization-server'
+    | '/.well-known/oauth-protected-resource'
     | '/api/badge'
     | '/api/badge.svg'
     | '/api/data'
@@ -257,9 +344,13 @@ export interface FileRouteTypes {
     | '/auth/callback'
     | '/embed/$monitorId'
     | '/monitors/$monitorId'
+    | '/oauth/register'
+    | '/oauth/revoke'
+    | '/oauth/token'
     | '/ping/$'
     | '/subscribe/confirm'
     | '/subscribe/unsubscribe'
+    | '/.well-known/oauth-protected-resource/mcp'
     | '/api/admin/ack'
     | '/api/admin/announcements'
     | '/api/admin/check'
@@ -268,11 +359,15 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/authorize'
+    | '/connect'
     | '/feed.atom'
     | '/history'
     | '/login'
     | '/mcp'
     | '/subscribe'
+    | '/.well-known/oauth-authorization-server'
+    | '/.well-known/oauth-protected-resource'
     | '/api/badge'
     | '/api/badge.svg'
     | '/api/data'
@@ -281,9 +376,13 @@ export interface FileRouteTypes {
     | '/auth/callback'
     | '/embed/$monitorId'
     | '/monitors/$monitorId'
+    | '/oauth/register'
+    | '/oauth/revoke'
+    | '/oauth/token'
     | '/ping/$'
     | '/subscribe/confirm'
     | '/subscribe/unsubscribe'
+    | '/.well-known/oauth-protected-resource/mcp'
     | '/api/admin/ack'
     | '/api/admin/announcements'
     | '/api/admin/check'
@@ -293,11 +392,15 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AuthorizeRoute: typeof AuthorizeRoute
+  ConnectRoute: typeof ConnectRoute
   FeedDotatomRoute: typeof FeedDotatomRoute
   HistoryRoute: typeof HistoryRoute
   LoginRoute: typeof LoginRoute
   McpRoute: typeof McpRoute
   SubscribeRoute: typeof SubscribeRouteWithChildren
+  DotwellKnownOauthAuthorizationServerRoute: typeof DotwellKnownOauthAuthorizationServerRoute
+  DotwellKnownOauthProtectedResourceRoute: typeof DotwellKnownOauthProtectedResourceRouteWithChildren
   ApiBadgeRoute: typeof ApiBadgeRoute
   ApiBadgeDotsvgRoute: typeof ApiBadgeDotsvgRoute
   ApiDataRoute: typeof ApiDataRoute
@@ -306,6 +409,9 @@ export interface RootRouteChildren {
   AuthCallbackRoute: typeof AuthCallbackRoute
   EmbedMonitorIdRoute: typeof EmbedMonitorIdRoute
   MonitorsMonitorIdRoute: typeof MonitorsMonitorIdRoute
+  OauthRegisterRoute: typeof OauthRegisterRoute
+  OauthRevokeRoute: typeof OauthRevokeRoute
+  OauthTokenRoute: typeof OauthTokenRoute
   PingSplatRoute: typeof PingSplatRoute
   ApiAdminAckRoute: typeof ApiAdminAckRoute
   ApiAdminAnnouncementsRoute: typeof ApiAdminAnnouncementsRoute
@@ -321,6 +427,20 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/authorize': {
+      id: '/authorize'
+      path: '/authorize'
+      fullPath: '/authorize'
+      preLoaderRoute: typeof AuthorizeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/connect': {
+      id: '/connect'
+      path: '/connect'
+      fullPath: '/connect'
+      preLoaderRoute: typeof ConnectRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/feed.atom': {
@@ -356,6 +476,20 @@ declare module '@tanstack/react-router' {
       path: '/subscribe'
       fullPath: '/subscribe'
       preLoaderRoute: typeof SubscribeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/.well-known/oauth-authorization-server': {
+      id: '/.well-known/oauth-authorization-server'
+      path: '/.well-known/oauth-authorization-server'
+      fullPath: '/.well-known/oauth-authorization-server'
+      preLoaderRoute: typeof DotwellKnownOauthAuthorizationServerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/.well-known/oauth-protected-resource': {
+      id: '/.well-known/oauth-protected-resource'
+      path: '/.well-known/oauth-protected-resource'
+      fullPath: '/.well-known/oauth-protected-resource'
+      preLoaderRoute: typeof DotwellKnownOauthProtectedResourceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/badge': {
@@ -414,6 +548,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MonitorsMonitorIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/oauth/register': {
+      id: '/oauth/register'
+      path: '/oauth/register'
+      fullPath: '/oauth/register'
+      preLoaderRoute: typeof OauthRegisterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/oauth/revoke': {
+      id: '/oauth/revoke'
+      path: '/oauth/revoke'
+      fullPath: '/oauth/revoke'
+      preLoaderRoute: typeof OauthRevokeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/oauth/token': {
+      id: '/oauth/token'
+      path: '/oauth/token'
+      fullPath: '/oauth/token'
+      preLoaderRoute: typeof OauthTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/ping/$': {
       id: '/ping/$'
       path: '/ping/$'
@@ -434,6 +589,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/subscribe/unsubscribe'
       preLoaderRoute: typeof SubscribeUnsubscribeRouteImport
       parentRoute: typeof SubscribeRoute
+    }
+    '/.well-known/oauth-protected-resource/mcp': {
+      id: '/.well-known/oauth-protected-resource/mcp'
+      path: '/mcp'
+      fullPath: '/.well-known/oauth-protected-resource/mcp'
+      preLoaderRoute: typeof DotwellKnownOauthProtectedResourceMcpRouteImport
+      parentRoute: typeof DotwellKnownOauthProtectedResourceRoute
     }
     '/api/admin/ack': {
       id: '/api/admin/ack'
@@ -487,13 +649,34 @@ const SubscribeRouteWithChildren = SubscribeRoute._addFileChildren(
   SubscribeRouteChildren,
 )
 
+interface DotwellKnownOauthProtectedResourceRouteChildren {
+  DotwellKnownOauthProtectedResourceMcpRoute: typeof DotwellKnownOauthProtectedResourceMcpRoute
+}
+
+const DotwellKnownOauthProtectedResourceRouteChildren: DotwellKnownOauthProtectedResourceRouteChildren =
+  {
+    DotwellKnownOauthProtectedResourceMcpRoute:
+      DotwellKnownOauthProtectedResourceMcpRoute,
+  }
+
+const DotwellKnownOauthProtectedResourceRouteWithChildren =
+  DotwellKnownOauthProtectedResourceRoute._addFileChildren(
+    DotwellKnownOauthProtectedResourceRouteChildren,
+  )
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AuthorizeRoute: AuthorizeRoute,
+  ConnectRoute: ConnectRoute,
   FeedDotatomRoute: FeedDotatomRoute,
   HistoryRoute: HistoryRoute,
   LoginRoute: LoginRoute,
   McpRoute: McpRoute,
   SubscribeRoute: SubscribeRouteWithChildren,
+  DotwellKnownOauthAuthorizationServerRoute:
+    DotwellKnownOauthAuthorizationServerRoute,
+  DotwellKnownOauthProtectedResourceRoute:
+    DotwellKnownOauthProtectedResourceRouteWithChildren,
   ApiBadgeRoute: ApiBadgeRoute,
   ApiBadgeDotsvgRoute: ApiBadgeDotsvgRoute,
   ApiDataRoute: ApiDataRoute,
@@ -502,6 +685,9 @@ const rootRouteChildren: RootRouteChildren = {
   AuthCallbackRoute: AuthCallbackRoute,
   EmbedMonitorIdRoute: EmbedMonitorIdRoute,
   MonitorsMonitorIdRoute: MonitorsMonitorIdRoute,
+  OauthRegisterRoute: OauthRegisterRoute,
+  OauthRevokeRoute: OauthRevokeRoute,
+  OauthTokenRoute: OauthTokenRoute,
   PingSplatRoute: PingSplatRoute,
   ApiAdminAckRoute: ApiAdminAckRoute,
   ApiAdminAnnouncementsRoute: ApiAdminAnnouncementsRoute,

@@ -1,9 +1,12 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { isJsonObject, isNonEmptyString, readJsonUpTo, type JsonObject } from '@flarewatch/shared';
+import type { Principal } from '@/lib/auth/access';
+import { authenticateMcp, isMcpSignInOn } from '@/lib/auth/mcp-token.server';
 import { getConfig, isPrivateOnly } from '@/lib/config';
 import { getCorsHeaders } from '@/lib/cors';
 import { readVisitorSnapshot } from '@/lib/hub-cache';
 import { callStatusTool, MAX_INCIDENTS, mcpTools, type ToolArgs } from '@/lib/mcp-tools';
+import { readSnapshotFor } from '@/lib/snapshot-reads.server';
 
 const PROTOCOL_VERSION = '2025-11-25';
 // The tools surface is the same in each of these, so a client on any of them can talk to us.
@@ -12,6 +15,7 @@ const MAX_BODY_BYTES = 16 * 1024;
 
 async function handle({ request }: { request: Request }): Promise<Response> {
   const config = getConfig();
+  const signIn = isMcpSignInOn();
   const headers = {
     ...getCorsHeaders(request, config.statusPage?.apiCorsOrigins),
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
@@ -22,12 +26,18 @@ async function handle({ request }: { request: Request }): Promise<Response> {
   const error = (id: string | number | null, code: number, message: string, status = 400) =>
     reply({ jsonrpc: '2.0', id, error: { code, message } }, status);
 
-  if (isPrivateOnly(config)) return reply({ error: 'Not found' }, 404);
+  if (!signIn && isPrivateOnly(config)) return reply({ error: 'Not found' }, 404);
   const origin = request.headers.get('Origin');
   if (origin && origin !== new URL(request.url).origin && !headers['Access-Control-Allow-Origin']) {
     return error(null, -32600, 'Invalid origin', 403);
   }
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
+  let principal: Principal | null = null;
+  if (signIn) {
+    const auth = await authenticateMcp(request, headers);
+    if (auth instanceof Response) return auth;
+    principal = auth;
+  }
   if (request.method !== 'POST') {
     return new Response(null, { status: 405, headers: { ...headers, Allow: 'POST, OPTIONS' } });
   }
@@ -95,7 +105,8 @@ async function handle({ request }: { request: Request }): Promise<Response> {
       const args = toolArgs(tool, raw);
       if (!args) return error(id, -32602, 'Invalid tool arguments');
       try {
-        return result(callStatusTool(tool.name, args, await readVisitorSnapshot()));
+        const snapshot = principal ? await readSnapshotFor(principal) : await readVisitorSnapshot();
+        return result(callStatusTool(tool.name, args, snapshot));
       } catch (cause) {
         console.error('Error in /mcp:', cause);
         return error(id, -32603, 'Internal error', 500);
