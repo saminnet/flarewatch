@@ -109,13 +109,15 @@ describe('provider sign-in', () => {
     });
   });
 
-  it('turns away someone no rule lets in, without writing a session', async () => {
-    const { kv, state, callback } = await signIn('stranger@example.com');
+  it('turns away someone no rule lets in, keeping where to return but writing no session', async () => {
+    const { kv, state, callback } = await signIn('stranger@example.com', '/connect?request=abc');
 
     const response = await callback(`code=c1&state=${state}`);
 
     expect(response.status).toBe(302);
-    expect(response.headers.get('Location')).toBe('https://status.test/login?error=denied');
+    expect(response.headers.get('Location')).toBe(
+      'https://status.test/login?error=denied&next=%2Fconnect%3Frequest%3Dabc',
+    );
     expect(kv.put).not.toHaveBeenCalled();
   });
 
@@ -124,7 +126,9 @@ describe('provider sign-in', () => {
 
     const response = await callback(`code=c1&state=${state}`);
 
-    expect(response.headers.get('Location')).toBe('https://status.test/login?error=limited');
+    expect(response.headers.get('Location')).toBe(
+      'https://status.test/login?error=limited&next=%2Fhistory',
+    );
     expect(kv.put).not.toHaveBeenCalled();
   });
 

@@ -44,9 +44,10 @@ function clientSecret(env: Cloudflare.Env, providerId: string): string | undefin
   }
 }
 
-function toLogin(request: Request, error: string): Response {
+function toLogin(request: Request, error: string, returnTo = '/'): Response {
   const url = new URL('/login', request.url);
   url.searchParams.set('error', error);
+  if (returnTo !== '/') url.searchParams.set('next', returnTo);
   const headers = new Headers({ Location: url.toString() });
   headers.append('Set-Cookie', flowCookie(request, '', 0));
   return new Response(null, { status: 302, headers });
@@ -67,6 +68,7 @@ export async function startSignIn(
   const state = randomToken();
   const nonce = randomToken();
   const verifier = randomToken();
+  const returnTo = safeReturnTo(url.searchParams.get('next'));
   try {
     const location = await authorizationUrl(
       provider,
@@ -83,7 +85,7 @@ export async function startSignIn(
       state,
       nonce,
       verifier,
-      returnTo: safeReturnTo(url.searchParams.get('next')),
+      returnTo,
       expiresAt: Math.floor(Date.now() / 1000) + FLOW_TTL_SECONDS,
     });
     return new Response(null, {
@@ -92,12 +94,28 @@ export async function startSignIn(
     });
   } catch (error) {
     console.warn('Sign-in could not start', { provider: provider.id, error: String(error) });
-    return toLogin(request, 'provider');
+    return toLogin(request, 'provider', returnTo);
   }
 }
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+/**
+ * A minimal page that moves the browser on. Used instead of a 302 where a
+ * cross-site hop would withhold a SameSite=Strict cookie, or where form-action
+ * 'self' would block a redirect after a form post.
+ */
+export function continuePage(target: string, extraHeaders?: Headers): Response {
+  const headers = new Headers(extraHeaders);
+  headers.set('Content-Type', 'text/html; charset=utf-8');
+  headers.set('Cache-Control', 'no-store');
+  const escaped = escapeHtml(target);
+  return new Response(
+    `<!doctype html><meta http-equiv="refresh" content="0;url=${escaped}"><a href="${escaped}">Continue</a>`,
+    { status: 200, headers },
+  );
 }
 
 export async function finishSignIn(
@@ -114,7 +132,7 @@ export async function finishSignIn(
 
   const provider = findProvider(access, flow.provider);
   const code = url.searchParams.get('code');
-  if (!provider || !code) return toLogin(request, 'provider');
+  if (!provider || !code) return toLogin(request, 'provider', flow.returnTo);
 
   let identity;
   try {
@@ -133,27 +151,18 @@ export async function finishSignIn(
   } catch (error) {
     if (!(error instanceof SignInError)) throw error;
     console.warn('Sign-in failed', { provider: provider.id, error: error.message });
-    return toLogin(request, 'provider');
+    return toLogin(request, 'provider', flow.returnTo);
   }
 
-  if (!principalFor(access, identity)) return toLogin(request, 'denied');
+  if (!principalFor(access, identity)) return toLogin(request, 'denied', flow.returnTo);
   // Each sign-in writes a session to KV, whose free allowance is 1,000 writes a day.
-  if (await overSignInLimit(env, request)) return toLogin(request, 'limited');
+  if (await overSignInLimit(env, request)) return toLogin(request, 'limited', flow.returnTo);
   const kv = env.FLAREWATCH_STATE;
   if (!kv) return new Response('FLAREWATCH_STATE binding not found', { status: 500 });
 
   const sessionId = await startSession(kv, clientIp(request), identity);
-  const headers = new Headers({
-    'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-store',
-  });
+  const headers = new Headers();
   headers.append('Set-Cookie', sessionCookie(request, sessionId));
   headers.append('Set-Cookie', flowCookie(request, '', 0));
-  // A page, not a redirect: after a cross-site hop the browser would hold back
-  // the SameSite=Strict session cookie on a redirect, but sends it here.
-  const target = escapeHtml(flow.returnTo);
-  return new Response(
-    `<!doctype html><meta http-equiv="refresh" content="0;url=${target}"><a href="${target}">Continue</a>`,
-    { status: 200, headers },
-  );
+  return continuePage(flow.returnTo, headers);
 }

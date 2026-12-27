@@ -13,6 +13,14 @@ type SessionData = {
   identity: Identity;
 };
 
+/** A browser holds its session ID in a cookie, an MCP app in its Authorization header. */
+export type SessionKind = 'browser' | 'mcp';
+
+const SESSIONS = {
+  browser: { prefix: AUTH.SESSION_KEY_PREFIX, ttlSeconds: AUTH.SESSION_TTL_SECONDS },
+  mcp: { prefix: AUTH.MCP_SESSION_KEY_PREFIX, ttlSeconds: AUTH.MCP_SESSION_TTL_SECONDS },
+} as const satisfies Record<SessionKind, { prefix: string; ttlSeconds: number }>;
+
 const sessions = new WeakMap<Request, Promise<SessionData | null>>();
 
 export function isSignInConfigured(
@@ -22,8 +30,12 @@ export function isSignInConfigured(
   return Boolean(env.FLAREWATCH_ADMIN_BASIC_AUTH) || (access.providers?.length ?? 0) > 0;
 }
 
-function sessionKey(sessionId: string): string {
-  return `${AUTH.SESSION_KEY_PREFIX}${sessionId}`;
+export function sessionTtlSeconds(kind: SessionKind): number {
+  return SESSIONS[kind].ttlSeconds;
+}
+
+function sessionKey(kind: SessionKind, sessionId: string): string {
+  return `${SESSIONS[kind].prefix}${sessionId}`;
 }
 
 export function readCookie(request: Request, name: string): string | null {
@@ -34,7 +46,7 @@ export function readCookie(request: Request, name: string): string | null {
   return null;
 }
 
-function sessionIdFrom(request: Request): string | null {
+export function sessionIdFrom(request: Request): string | null {
   const value = readCookie(request, AUTH.COOKIE_NAME);
   if (value === null) return null;
   try {
@@ -52,7 +64,7 @@ export async function passwordIdentity(
   return { kind: 'password', secret: btoa(String.fromCharCode(...new Uint8Array(digest))) };
 }
 
-function isIdentity(value: unknown): value is Identity {
+export function isIdentity(value: unknown): value is Identity {
   if (!isJsonObject(value)) return false;
   if (value.kind === 'password') return typeof value.secret === 'string';
   return (
@@ -76,12 +88,15 @@ function isSessionData(value: unknown): value is SessionData {
   );
 }
 
-async function readSession(env: Cloudflare.Env, request: Request): Promise<SessionData | null> {
+export async function readSession(
+  env: Cloudflare.Env,
+  kind: SessionKind,
+  sessionId: string | null,
+): Promise<SessionData | null> {
   const kv = env.FLAREWATCH_STATE;
-  const sessionId = sessionIdFrom(request);
   if (!kv || !sessionId) return null;
   try {
-    const raw = await kv.get(sessionKey(sessionId));
+    const raw = await kv.get(sessionKey(kind, sessionId));
     const session: unknown = raw ? JSON.parse(raw) : null;
     if (!isSessionData(session)) return null;
     const { identity } = session;
@@ -98,13 +113,16 @@ async function readSession(env: Cloudflare.Env, request: Request): Promise<Sessi
 function resolveSession(env: Cloudflare.Env, request: Request): Promise<SessionData | null> {
   let session = sessions.get(request);
   if (!session) {
-    session = readSession(env, request);
+    session = readSession(env, 'browser', sessionIdFrom(request));
     sessions.set(request, session);
   }
   return session;
 }
 
-async function resolveIdentity(env: Cloudflare.Env, request: Request): Promise<Identity | null> {
+export async function resolveIdentity(
+  env: Cloudflare.Env,
+  request: Request,
+): Promise<Identity | null> {
   return (await resolveSession(env, request))?.identity ?? null;
 }
 
@@ -204,19 +222,23 @@ export async function startSession(
   kv: KVNamespace,
   ip: string | null,
   identity: Identity,
+  kind: SessionKind = 'browser',
 ): Promise<string> {
   const sessionId = crypto.randomUUID();
   const session: SessionData = { createdAt: Date.now(), ip, identity };
-  await kv.put(sessionKey(sessionId), JSON.stringify(session), {
-    expirationTtl: AUTH.SESSION_TTL_SECONDS,
+  await kv.put(sessionKey(kind, sessionId), JSON.stringify(session), {
+    expirationTtl: sessionTtlSeconds(kind),
   });
   return sessionId;
 }
 
-/** Deletes only a live session: a made-up cookie must not spend the daily KV delete quota. */
-export async function endSession(env: Cloudflare.Env, request: Request): Promise<void> {
-  const sessionId = sessionIdFrom(request);
-  if (sessionId && (await resolveIdentity(env, request))) {
-    await env.FLAREWATCH_STATE?.delete(sessionKey(sessionId));
+/** Deletes only a live session: a made-up ID must not spend the daily KV delete quota. */
+export async function endSession(
+  env: Cloudflare.Env,
+  kind: SessionKind,
+  sessionId: string | null,
+): Promise<void> {
+  if (sessionId && (await readSession(env, kind, sessionId))) {
+    await env.FLAREWATCH_STATE?.delete(sessionKey(kind, sessionId));
   }
 }

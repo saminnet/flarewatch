@@ -46,6 +46,8 @@ export type AccessConfig = {
   members?: string[];
   /** Published monitors plus the monitors in these page groups. */
   audiences?: Record<string, { members: string[]; groups: string[] }>;
+  /** Lets people sign MCP apps on their computer in to /mcp, which then needs sign-in on every page. */
+  mcp?: boolean;
 };
 
 type PageConfigLink = {

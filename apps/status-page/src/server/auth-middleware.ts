@@ -13,7 +13,10 @@ function isOpenToVisitors(pathname: string): boolean {
     pathname === '/subscribe' ||
     pathname === '/login' ||
     pathname.startsWith('/auth/') ||
-    pathname.startsWith('/_serverfn/')
+    pathname.startsWith('/_serverfn/') ||
+    pathname === '/authorize' ||
+    pathname.startsWith('/oauth/') ||
+    pathname.startsWith('/.well-known/')
   );
 }
 

@@ -8,6 +8,7 @@ import {
   overSignInLimit,
   passwordIdentity,
   sessionCookie,
+  sessionIdFrom,
   startSession,
 } from '@/lib/operator.server';
 import { verifyAuthSecret } from '@/lib/auth-secret';
@@ -73,7 +74,7 @@ export const Route = createFileRoute('/api/admin/session')({
 
         try {
           await requireStateKv();
-          await endSession(env, request);
+          await endSession(env, 'browser', sessionIdFrom(request));
           return new Response(null, {
             status: 204,
             headers: { 'Set-Cookie': clearedSessionCookie(request) },

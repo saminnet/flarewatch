@@ -16,16 +16,17 @@ export type SignInFlow = {
   expiresAt: number;
 };
 
-function base64Url(bytes: Uint8Array): string {
+export function base64Url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))
     .replaceAll('+', '-')
     .replaceAll('/', '_')
     .replace(/=+$/, '');
 }
 
-function fromBase64Url(value: string): string | null {
+export function fromBase64Url(value: string): Uint8Array | null {
   try {
-    return atob(value.replaceAll('-', '+').replaceAll('_', '/'));
+    const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'));
+    return Uint8Array.from(binary, (c) => c.charCodeAt(0));
   } catch {
     return null;
   }
@@ -77,11 +78,11 @@ export async function openFlow(
   const [payload, signature, ...rest] = sealed.split('.');
   if (!payload || !signature || rest.length > 0) return null;
   if (!timingSafeEqual(await sign(secret, payload), signature)) return null;
-  const json = fromBase64Url(payload);
-  if (json === null) return null;
+  const bytes = fromBase64Url(payload);
+  if (bytes === null) return null;
   let flow: unknown;
   try {
-    flow = JSON.parse(new TextDecoder().decode(Uint8Array.from(json, (c) => c.charCodeAt(0))));
+    flow = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return null;
   }

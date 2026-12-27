@@ -28,3 +28,24 @@ it('replaces the provider error with the mutation error and clears it on retry',
   answer(Response.json({ error: 'Try later' }, { status: 429 }));
   await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Try later'));
 });
+
+it('hands the return address to provider sign-in', () => {
+  const link = (next?: string) => {
+    const view = renderWithProviders(
+      <SignInForm
+        privateOnly={false}
+        passwordSignIn={false}
+        providers={[{ id: 'pocket-id', name: 'Pocket ID' }]}
+        next={next}
+      />,
+    );
+    const href = screen.getByRole('link', { name: 'Continue with Pocket ID' }).getAttribute('href');
+    view.unmount();
+    return href;
+  };
+
+  expect(link('/connect?request=abc&x=1')).toBe(
+    '/auth/pocket-id?next=%2Fconnect%3Frequest%3Dabc%26x%3D1',
+  );
+  expect(link()).toBe('/auth/pocket-id');
+});

@@ -72,6 +72,16 @@ describe('auth middleware private-only pages', () => {
     await expect(outcome('/api/admin/session')).resolves.toBe('next');
     await expect(outcome('/auth/pocket-id')).resolves.toBe('next');
     await expect(outcome('/auth/callback?code=x&state=y')).resolves.toBe('next');
+    await expect(outcome('/.well-known/oauth-protected-resource')).resolves.toBe('next');
+    await expect(outcome('/.well-known/oauth-protected-resource/mcp')).resolves.toBe('next');
+    await expect(outcome('/.well-known/OAuth-Authorization-Server/')).resolves.toBe('next');
+    await expect(outcome('/authorize')).resolves.toBe('next');
+    await expect(outcome('/Authorize/')).resolves.toBe('next');
+    await expect(outcome('/OAuth/Register/')).resolves.toBe('next');
+    await expect(outcome('/oauth/token')).resolves.toBe('next');
+    await expect(outcome('/connect')).resolves.toBe('302 https://status.test/login');
+    await expect(outcome('/Connect/')).resolves.toBe('302 https://status.test/login');
+    await expect(outcome('/oauthsettings')).resolves.toBe('302 https://status.test/login');
     await expect(outcome('/authors')).resolves.toBe('302 https://status.test/login');
   });
 

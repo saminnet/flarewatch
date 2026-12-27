@@ -2,6 +2,12 @@ import { createHmac } from 'node:crypto';
 import { expect, request as playwrightRequest, type Page, type Request } from '@playwright/test';
 import { test } from './fixtures';
 import { captureLatencyCall } from './latency-call';
+import {
+  beginMcpSignIn,
+  exchangeCodeForToken,
+  listMcpMonitors,
+  startCallbackListener,
+} from './mcp-app';
 
 test.skip(
   Boolean(process.env.PLAYWRIGHT_BASE_URL),
@@ -27,6 +33,7 @@ test('visitors of a private page get the sign-in page and nothing else', async (
     '/monitors/demo_example',
     '/embed/demo_example',
     '/feed.atom',
+    '/connect',
     '/nope',
   ]) {
     const response = await request.get(path, { maxRedirects: 0 });
@@ -161,4 +168,41 @@ test('a job pings through the private page and the operator sees its run', async
   }).toPass({ timeout: 30_000 });
 
   expect((await request.get(`/ping/demo_private_backup/${'x'.repeat(32)}`)).status()).toBe(404);
+});
+
+test('password sign-in on a private page connects an MCP app', async ({ page, request }) => {
+  const listener = await startCallbackListener();
+  try {
+    const flow = await beginMcpSignIn(request, listener.redirectUri, '007');
+
+    await page.goto(flow.authorizeUrl);
+    await expect(page).toHaveURL(/\/login\?next=/);
+    await expect(async () => {
+      await page.getByLabel('Username').fill('e2e-admin');
+      await page.getByLabel('Password').fill('e2e-password');
+      await page.getByRole('button', { name: 'Sign in' }).click();
+      await expect(page).toHaveURL(/\/connect\?request=/, { timeout: 2000 });
+    }).toPass({ timeout: 15_000 });
+
+    await expect(page.getByRole('heading', { name: 'Connect an app' })).toBeVisible();
+    await page.getByRole('button', { name: 'Allow' }).click();
+
+    const callback = await listener.received;
+    expect(callback.searchParams.get('state')).toBe('007');
+    const code = callback.searchParams.get('code');
+    expect(code).toBeTruthy();
+
+    const token = await exchangeCodeForToken(request, flow.tokenEndpoint, {
+      clientId: flow.clientId,
+      code: code!,
+      verifier: flow.verifier,
+      redirectUri: listener.redirectUri,
+    });
+
+    const monitors = await listMcpMonitors(request, token);
+    expect(monitors).toContain('Example Domain');
+    expect(monitors).toContain('Internal Billing API');
+  } finally {
+    await listener.close();
+  }
 });

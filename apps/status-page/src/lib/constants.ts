@@ -48,6 +48,8 @@ export const AUTH = {
   COOKIE_NAME: 'flarewatch_admin_session',
   SESSION_KEY_PREFIX: 'admin_session:',
   SESSION_TTL_SECONDS: 60 * 60 * 24 * 14,
+  MCP_SESSION_KEY_PREFIX: 'mcp_session:',
+  MCP_SESSION_TTL_SECONDS: 60 * 60 * 24 * 90,
 } as const;
 
 // Colors resolve from the `--status-*` theme tokens; "unknown" uses `-bg` so empty data stays muted.
